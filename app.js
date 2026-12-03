@@ -50,6 +50,7 @@ const PRESETS = {
   anxious: { label: "불안·긴장", emoji: "😰", b: { browInnerUp: .6, eyeWideLeft: .5, eyeWideRight: .5, mouthStretchLeft: .5, mouthStretchRight: .5, mouthPressLeft: .3, mouthPressRight: .3 } },
   surprise: { label: "놀람", emoji: "😲", b: { jawOpen: .7, eyeWideLeft: .6, eyeWideRight: .6, browOuterUpLeft: .6, browOuterUpRight: .6 } },
   neutral: { label: "무표정", emoji: "😐", b: {} },
+  closed: { label: "눈 감음", emoji: "😌", b: { eyeBlinkLeft: .85, eyeBlinkRight: .85, eyeSquintLeft: .45, eyeSquintRight: .45, browDownLeft: .3, browDownRight: .3 } },
 };
 
 const state = {
@@ -102,21 +103,27 @@ export function faceFeatures(b, geo = null) {
   const pair = (k) => (g(k + "Left") + g(k + "Right")) / 2;
   const smile = pair("mouthSmile");
   const frown = pair("mouthFrown");
-  const browDown = pair("browDown");
+  const browDownRaw = pair("browDown");
   const browInnerUp = g("browInnerUp");
   const browOuterUp = pair("browOuterUp");
   const eyeWide = pair("eyeWide");
-  const eyeSquint = pair("eyeSquint");
+  const eyeSquintRaw = pair("eyeSquint");
   const cheekSquint = pair("cheekSquint");
   const jawOpen = g("jawOpen");
   const mouthPress = pair("mouthPress");
   const noseSneer = pair("noseSneer");
   const mouthStretch = pair("mouthStretch");
+  const eyeBlink = pair("eyeBlink");
+  const eyesClosed = eyeBlink > 0.5; // 눈을 감으면 눈가·눈썹 블렌드셰이프가 같이 올라가 화남으로 오인되므로 따로 판별
+  // 눈이 반쯤 감길수록(졸림·아래를 봄) browDown·eyeSquint 블렌드셰이프를 덜 믿는다 (눈 감김 0.2→0.5에서 100%→0%)
+  const lidTrust = 1 - clamp((eyeBlink - 0.2) / 0.3);
   const asym = (k) => {
     const L = g(k + "Left"), R = g(k + "Right");
     return L + R > 0.15 ? Math.abs(L - R) / (L + R) : 0;
   };
   // 랜드마크 기하 특징(기준 얼굴 대비): 눈썹-눈 거리 감소(눈썹 내림), 양 눈썹 안쪽 거리 감소(미간 좁힘)
+  const browDown = browDownRaw * lidTrust;
+  const eyeSquint = eyeSquintRaw * lidTrust;
   const browLower = geo ? geo.browLower : 0;
   const browKnit = geo ? geo.browKnit : 0;
 
@@ -127,8 +134,10 @@ export function faceFeatures(b, geo = null) {
     // 화남: 블렌드셰이프 browDown은 실제 찡그림에서도 값이 작게 나오는 편이라
     // 랜드마크로 잰 눈썹 내림·미간 좁힘(AU4), 눈꺼풀 긴장(AU7), 입술 압착(AU24)을 함께 본다
     angry: clamp(
-      browDown * 1.3 + browLower * 0.7 + browKnit * 0.7 + noseSneer * 0.8 + mouthPress * 0.5 +
-        (browDown + browLower + browKnit > 0.25 ? eyeSquint * 0.4 : 0) - smile * 0.7 - browInnerUp * 0.3
+      (browDown * 1.3 + browLower * 0.7 + browKnit * 0.7 + noseSneer * 0.8 + mouthPress * 0.5 +
+        (browDown + browLower + browKnit > 0.25 ? eyeSquint * 0.4 : 0) - smile * 0.7 - browInnerUp * 0.3) *
+        // 화남은 눈썹 내림·미간 좁힘(AU4)이 있어야 한다. 눈썹 신호가 약하면 점수를 크게 깎는다
+        (Math.max(browDown, browLower, browKnit) >= 0.15 ? 1 : 0.3)
     ), // AU4 + AU7 + AU9 + AU24
     surprise: clamp(jawOpen * 0.6 + eyeWide * 0.7 + browOuterUp * 0.5 - browDown * 0.3), // AU1+2 + AU5 + AU26
     fear: clamp(browInnerUp * 0.5 + eyeWide * 0.5 + mouthStretch * 0.6 - smile * 0.5 - jawOpen * 0.3), // AU1 + AU5 + AU20
@@ -165,7 +174,7 @@ export function faceFeatures(b, geo = null) {
     happy: asym("mouthSmile"), angry: asym("browDown"), sad: asym("mouthFrown"),
     fear: asym("eyeWide"), surprise: asym("eyeWide"),
   };
-  return { probs, raw, v, a, smile, duchenne, markers, asymmetry };
+  return { probs, raw, v, a, smile, duchenne, markers, asymmetry, eyesClosed };
 }
 
 // 업무용(고정된) 미소: 최근 8초 이상 입꼬리가 올라가 있는데
@@ -266,7 +275,7 @@ function loop() {
         if (state.calibrating) collectCalibration(rawB, now, g);
         else autoGeomBase(g);
         processBlend(applyBaseline(rawB), now, geoDelta(g));
-        if (!state.calibrating) setFaceStatus("얼굴 인식 중", true);
+        if (!state.calibrating && !state.eyesClosed) setFaceStatus("얼굴 인식 중", true);
       }
     } else if (!state.sim) {
       state.face.detected = false;
@@ -281,7 +290,9 @@ const P = (lm, i) => ({ x: lm[i].x * (overlay.width / overlay.height || 1), y: l
 const dist = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
 function faceGeometry(lm) {
   const iod = dist(P(lm, 33), P(lm, 263)) || 1;               // 양 눈 바깥 끝
-  const browEye = (dist(P(lm, 105), P(lm, 159)) + dist(P(lm, 334), P(lm, 386))) / 2 / iod; // 눈썹 중간-윗눈꺼풀
+  // 눈썹 중간 ~ 눈 양끝의 중점 거리: 눈꺼풀 대신 움직이지 않는 눈꼬리를 기준으로 해서 눈을 감아도 값이 변하지 않게
+  const mid = (a, b) => ({ x: (P(lm, a).x + P(lm, b).x) / 2, y: (P(lm, a).y + P(lm, b).y) / 2 });
+  const browEye = (dist(P(lm, 105), mid(33, 133)) + dist(P(lm, 334), mid(362, 263))) / 2 / iod;
   const innerBrow = dist(P(lm, 55), P(lm, 285)) / iod;          // 양 눈썹 안쪽 끝 (미간)
   return { browEye, innerBrow };
 }
@@ -307,6 +318,15 @@ function geoDelta(g) {
 // 카메라와 프리셋 시뮬레이션이 함께 쓰는 공통 처리
 function processBlend(b, now, geo = null) {
   const f = faceFeatures(b, geo);
+  // 눈 감음·깜빡임: 이 프레임은 감정 판정에서 빼고 직전 상태를 유지한다 (판정 보류)
+  if (f.eyesClosed) {
+    if (!state.eyesClosedSince) state.eyesClosedSince = now;
+    state.eyesClosed = now - state.eyesClosedSince > 400; // 0.4초 넘게 감고 있으면 '눈 감음' 상태로 표시
+    if (state.eyesClosed && !state.calibrating) setFaceStatus("눈을 감고 있어요 · 판정 잠시 멈춤", true);
+    return;
+  }
+  state.eyesClosedSince = null;
+  state.eyesClosed = false;
   trackEpisode(f, now);
   state.lastB = b;
   state.lastFeat = f;
@@ -410,12 +430,19 @@ function drawMesh(lm) {
 // 무표정 기준 잡기: 사람마다 평소 얼굴(입꼬리 모양 등)이 달라 생기는 치우침을 줄인다
 function collectCalibration(rawB, now, g) {
   const c = state.calibrating;
+  if (((rawB.eyeBlinkLeft || 0) + (rawB.eyeBlinkRight || 0)) / 2 > 0.5 && now < c.until) return; // 눈 감은 프레임은 기준에서 제외
   c.samples.push(rawB);
   (c.geo ||= []).push(g);
   const left = Math.ceil((c.until - now) / 1000);
   setFaceStatus(`무표정 유지… ${Math.max(left, 0)}초`);
   if (now >= c.until) {
     const base = {};
+    if (!c.samples.length) {
+      state.calibrating = null;
+      $("calibBtn").disabled = false;
+      setFaceStatus("눈을 뜬 채로 다시 기준을 잡아 주세요");
+      return;
+    }
     for (const k in c.samples[0]) base[k] = mean(c.samples.map((s) => s[k] || 0));
     state.baseline = base;
     state.geomBase = { browEye: mean(c.geo.map((x) => x.browEye)), innerBrow: mean(c.geo.map((x) => x.innerBrow)), auto: false };
@@ -667,7 +694,7 @@ function renderLoop() {
 
 // 1초마다 시계열 샘플링
 setInterval(() => {
-  if ((!state.running && !state.sim) || !state.face.detected) return;
+  if ((!state.running && !state.sim) || !state.face.detected || state.eyesClosed) return;
   const ms = performance.now();
   const t = Math.round((ms - state.startTime) / 1000);
   const { v, a } = state.face;
@@ -1465,7 +1492,7 @@ export function pickNudge(ctx) {
 }
 
 async function nudgeTick() {
-  if (!$("nudgeToggle").checked || NUDGE.busy || !state.face.detected) return;
+  if (!$("nudgeToggle").checked || NUDGE.busy || !state.face.detected || state.eyesClosed) return;
   if (!$("crisis").classList.contains("hidden") || $("sendBtn").disabled || release.timer) return;
   const now = performance.now();
   if (now - NUDGE.lastAny < 40000 || NUDGE.count >= 8) return;
