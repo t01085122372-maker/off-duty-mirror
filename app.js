@@ -128,6 +128,10 @@ export function faceFeatures(b, geo = null) {
   const eyeSquint = eyeSquintRaw * lidTrust;
   const browLower = geo ? geo.browLower : 0;
   const browKnit = geo ? geo.browKnit : 0;
+  // 놀람용 기하 특징: 눈 열림(EAR)이 기준보다 커진 정도, 눈썹이 올라간 정도, 최근 0.3초 사이 급격한 눈 커짐
+  const eyeWiden = geo?.eyeWiden || 0;
+  const browRaise = geo?.browRaise || 0;
+  const suddenWiden = geo?.suddenWiden || 0;
 
   // 기본 감정 점수 (AU 조합 근사)
   const raw = {
@@ -141,7 +145,11 @@ export function faceFeatures(b, geo = null) {
         // 화남은 눈썹 내림·미간 좁힘(AU4)이 있어야 한다. 눈썹 신호가 약하면 점수를 크게 깎는다
         (Math.max(browDown, browLower, browKnit) >= 0.15 ? 1 : 0.3)
     ), // AU4 + AU7 + AU9 + AU24
-    surprise: clamp(jawOpen * 0.6 + eyeWide * 0.7 + browOuterUp * 0.5 - browDown * 0.3), // AU1+2 + AU5 + AU26
+    // 놀람: 블렌드셰이프 eyeWide는 실제로 눈을 크게 떠도 작게 나오는 편이라
+    // 랜드마크로 잰 눈 커짐·눈썹 올림과 '갑자기' 커진 정도를 함께 본다
+    surprise: clamp(
+      jawOpen * 0.6 + eyeWide * 0.7 + browOuterUp * 0.5 + eyeWiden * 0.7 + browRaise * 0.5 + suddenWiden * 0.4 - browDown * 0.3 - smile * 0.2
+    ), // AU1+2 + AU5 + AU26
     fear: clamp(browInnerUp * 0.5 + eyeWide * 0.5 + mouthStretch * 0.6 - smile * 0.5 - jawOpen * 0.3), // AU1 + AU5 + AU20
   };
   const peak = Math.max(...Object.values(raw));
@@ -170,7 +178,7 @@ export function faceFeatures(b, geo = null) {
     angry: { ok: eyeSquint > 0.15 || mouthPress > 0.15 || browKnit > 0.25, name: "눈꺼풀 긴장·입술 압착·미간 좁힘 동반" },
     sad: { ok: browInnerUp > 0.2, name: "눈썹 안쪽 올림(AU1) 동반" },
     fear: { ok: browInnerUp > 0.2 && eyeWide > 0.2, name: "눈썹 안쪽 올림 + 눈 크게 뜸 동반" },
-    surprise: { ok: (browOuterUp > 0.15 || browInnerUp > 0.15) && eyeWide > 0.15, name: "눈썹 올림 + 눈 크게 뜸 동반" },
+    surprise: { ok: (browOuterUp > 0.15 || browInnerUp > 0.15 || browRaise > 0.2) && (eyeWide > 0.15 || eyeWiden > 0.2), name: "눈썹 올림 + 눈 크게 뜸 동반" },
   };
   const asymmetry = {
     happy: asym("mouthSmile"), angry: asym("browDown"), sad: asym("mouthFrown"),
@@ -294,6 +302,7 @@ function loop() {
         const poseTrust = pose ? 1 - clamp((Math.max(Math.abs(pose.pitch) - 12, Math.abs(pose.yaw) - 15, 0)) / 13) : 1;
         processBlend(applyBaseline(rawB), now, {
           browLower: geoD.browLower * poseTrust, browKnit: geoD.browKnit * poseTrust,
+          ...surpriseGeo(g, earRatio, now, poseTrust),
           eyesClosed: closed, lidHalf: half, hold,
         });
         if (!state.calibrating && !state.holdReason) setFaceStatus("얼굴 인식 중", true);
@@ -337,6 +346,21 @@ function geoDelta(g) {
     browLower: clamp(((B.browEye - g.browEye) / B.browEye) * 6),   // 약 15% 내려가면 ≈ 0.9
     browKnit: clamp(((B.innerBrow - g.innerBrow) / B.innerBrow) * 8), // 약 10% 좁아지면 ≈ 0.8
   };
+}
+
+// 놀람용 기하 특징 계산
+const earHist = []; // 최근 0.5초 눈 열림 비율
+function surpriseGeo(g, earRatio, now, poseTrust) {
+  const B = state.geomBase;
+  const eyeWiden = clamp((earRatio - 1.05) / 0.3) * poseTrust;              // 기준보다 35% 더 열리면 ≈ 1
+  const browRaise = B ? clamp(((g.browEye - B.browEye) / B.browEye) * 6) * poseTrust : 0; // 약 15% 올라가면 ≈ 0.9
+  earHist.push({ t: now, r: earRatio });
+  while (earHist.length && now - earHist[0].t > 500) earHist.shift();
+  const past = earHist.find((e) => now - e.t >= 250) || earHist[0];
+  const jump = earRatio - past.r; // 0.25초 이상 전 대비 상승폭
+  if (jump > 0.2) state.suddenUntil = now + 1000; // 갑자기 커지면 1초 동안 가산점
+  const suddenWiden = now < (state.suddenUntil || 0) && eyeWiden > 0.1 ? 1 : 0;
+  return { eyeWiden, browRaise, suddenWiden };
 }
 
 // 고개 각도: 얼굴 변환 행렬(4x4, 열 우선)에서 피치(위아래)·요(좌우) 각도를 구한다
@@ -434,8 +458,13 @@ export function judgeEpisode(ep, now) {
   const checks = [
     { key: "marker", label: ep.markerName, ok: ep.markerHits / ep.frames >= 0.5, w: 0.4 },
     { key: "sym", label: "좌우 대칭", ok: ep.asymSum / ep.frames < 0.3, w: 0.2 },
-    { key: "onset", label: "자연스러운 시작 속도", ok: ep.onsetMs === null || ep.onsetMs >= 150, w: 0.2 },
-    { key: "hold", label: "자연스러운 지속 시간", ok: !(dur > 6000 && std(ep.levels.slice(-150)) < 0.05), w: 0.2 },
+    // 놀람은 원래 빠르게 나타나고 1~2초 안에 사라지는 게 자연스럽다 → 빠른 시작은 통과, 오래 유지되면 의심
+    ep.emotion === "surprise"
+      ? { key: "onset", label: "놀람다운 빠른 시작", ok: true, w: 0.2 }
+      : { key: "onset", label: "자연스러운 시작 속도", ok: ep.onsetMs === null || ep.onsetMs >= 150, w: 0.2 },
+    ep.emotion === "surprise"
+      ? { key: "hold", label: "짧게 지나감 (3초 이내)", ok: dur <= 3000, w: 0.2 }
+      : { key: "hold", label: "자연스러운 지속 시간", ok: !(dur > 6000 && std(ep.levels.slice(-150)) < 0.05), w: 0.2 },
   ];
   const score = checks.reduce((n, c) => n + (c.ok ? c.w : 0), 0);
   return { emotion: ep.emotion, label: EMOTIONS.find((e) => e.key === ep.emotion).label, checks, score, posed: score < 0.55, dur, live: !ep.end };
