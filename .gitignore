@@ -1,0 +1,7 @@
+# 키·비밀 정보는 절대 커밋하지 않기
+.env
+.env.*
+*.key
+config.local.js
+secrets*
+node_modules/

@@ -14,6 +14,14 @@ const MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
 
 const $ = (id) => document.getElementById(id);
+
+// Gemini API 키: 모듈 내부 변수에만 보관. 화면·콘솔·URL·로그 어디에도 출력하지 않는다.
+let apiKey = "";
+const hideKey = (msg) => {
+  let out = String(msg).replace(/AIza[0-9A-Za-z_\-]{10,}/g, "[키 숨김]");
+  if (apiKey) out = out.split(apiKey).join("[키 숨김]");
+  return out;
+};
 const clamp = (x, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x));
 const mean = (arr) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0);
 const std = (arr) => {
@@ -66,7 +74,7 @@ const state = {
   lastText: null,          // { v, a }
   messages: [],            // { role, text, analysis }
   history: [],             // Gemini 대화 기록
-  apiKey: "",
+  hasKey: false,           // 키 자체는 state에 두지 않음 (콘솔 디버그 객체로 노출되지 않게)
   model: "gemini-flash-latest",
   balance: { face: { pos: 0, neu: 0, neg: 0 }, text: { pos: 0, neu: 0, neg: 0 } },
 };
@@ -693,7 +701,7 @@ async function callGemini(contents, system, json = true) {
   };
   const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "x-goog-api-key": state.apiKey },
+    headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
     body: JSON.stringify(body),
   });
   if (!res.ok) {
@@ -704,7 +712,7 @@ async function callGemini(contents, system, json = true) {
       : res.status === 404 ? "모델 이름을 찾을 수 없어요. 설정에서 다른 모델을 골라 주세요."
       : res.status === 429 ? "무료 사용량을 잠시 초과했어요. 1분 뒤 다시 시도해 주세요."
       : "";
-    throw new Error(`Gemini 오류 ${res.status}. ${hint} ${detail}`.trim());
+    throw new Error(hideKey(`Gemini 오류 ${res.status}. ${hint} ${detail}`.trim()));
   }
   const data = await res.json();
   const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
@@ -944,7 +952,7 @@ async function onSend(e) {
     // 사전 기반 1차 분석으로 불일치를 먼저 짐작해 Gemini에 알려 준다 (최종 판정은 Gemini 분석 후 다시)
     const lex = lexiconScore(text);
     const pre = detectMismatch(face, lex);
-    if (state.apiKey) {
+    if (state.hasKey) {
       const hint = pre
         ? `${pre.title} 의심 (${pre.desc}) → ${pre.tone} 톤 권장. 말에서 잡힌 감정 단어: ${lex.hits.map((h) => h.word).join(", ")}`
         : lex.hits.length ? `뚜렷한 불일치 없음. 말에서 잡힌 감정 단어: ${lex.hits.map((h) => h.word).join(", ")} (참고용)` : "";
@@ -968,7 +976,7 @@ async function onSend(e) {
 
     const mismatch = detectMismatch(face, analysis);
     const fused = fuse(face, analysis, mismatch);
-    if (!state.apiKey) {
+    if (!state.hasKey) {
       reply = demoReply(text, analysis, face, mismatch);
       reading = demoReading(analysis, face, mismatch);
     }
@@ -989,16 +997,16 @@ async function onSend(e) {
     typing.remove();
     addMsg("bot", reply,
       (reading ? `<span class="tag read">🪞 ${escapeHTML(reading)}</span>` : "") +
-      (state.apiKey ? "" : `<span class="tag">데모 모드 (Gemini 키 없음)</span>`));
+      (state.hasKey ? "" : `<span class="tag">데모 모드 (Gemini 키 없음)</span>`));
     state.messages.push({ role: "user", text, face, analysis, mismatch }, { role: "bot", text: reply });
     logEvent("chat", text, { textV: analysis.v, textA: analysis.a, textEmotion: analysis.emotion, mismatch: mismatch?.title || "일치", tone: state.tone });
-    if (!state.apiKey) state.history.push({ role: "user", parts: [{ text }] }, { role: "model", parts: [{ text: reply }] });
+    if (!state.hasKey) state.history.push({ role: "user", parts: [{ text }] }, { role: "model", parts: [{ text: reply }] });
     $("diaryBtn").disabled = false;
   } catch (err) {
-    console.error(err);
+    console.error(hideKey(err.message));
     if (state.history.at(-1)?.role === "user") state.history.pop();
     typing.remove();
-    addMsg("bot", "⚠️ " + err.message);
+    addMsg("bot", "⚠️ " + hideKey(err.message));
   } finally {
     $("sendBtn").disabled = false;
     input.focus();
@@ -1016,7 +1024,7 @@ async function writeDiary() {
   const userLines = state.messages.filter((m) => m.role === "user");
   try {
     let diary;
-    if (state.apiKey) {
+    if (state.hasKey) {
       const log = userLines.map((m) => `- ${m.text} (말 감정: ${m.analysis.emotion}${m.mismatch ? ", " + m.mismatch.title : ""})`).join("\n");
       diary = await callGemini(
         [{ role: "user", parts: [{ text: `오늘 대화:\n${log}\n표정 변화: 대화 전 '${before}' → 지금 '${after}'` }] }],
@@ -1032,7 +1040,7 @@ async function writeDiary() {
     addMsg("bot", "📝 오늘의 퇴근 일기\n\n" + diary.trim(), `<span class="tag">저장되지 않아요 · 필요하면 복사해 두세요</span>`);
     markTool("퇴근 일기");
   } catch (err) {
-    addMsg("bot", "⚠️ " + err.message);
+    addMsg("bot", "⚠️ " + hideKey(err.message));
   } finally {
     btn.disabled = false;
   }
@@ -1042,36 +1050,61 @@ async function writeDiary() {
  * 11. 설정 / 이벤트 연결
  * ------------------------------------------------------------------ */
 function applySettings() {
-  state.apiKey = $("apiKey").value.trim();
+  const typed = $("apiKey").value.trim();
+  if (typed) apiKey = typed;
+  $("apiKey").value = ""; // 적용 후 입력창을 비워 화면·DOM에 키가 남지 않게
   state.model = $("model").value;
+  state.hasKey = !!apiKey;
   try {
-    if ($("rememberKey").checked && state.apiKey) {
-      sessionStorage.setItem("odm_key", state.apiKey);
+    if ($("rememberKey").checked && apiKey) {
+      sessionStorage.setItem("odm_key", apiKey);
       sessionStorage.setItem("odm_model", state.model);
     } else {
       sessionStorage.removeItem("odm_key");
       sessionStorage.removeItem("odm_model");
     }
   } catch {}
-  const badge = $("modeBadge");
-  badge.textContent = state.apiKey ? "Gemini 연결" : "데모 모드";
-  badge.className = "badge " + (state.apiKey ? "live" : "demo");
+  updateKeyUI();
   state.history = [];
-  if (state.apiKey) $("settings").open = false;
-  $("demoNote").classList.toggle("hidden", !!state.apiKey);
-  if (state.apiKey) addMsg("bot", `Gemini(${state.model})와 연결됐어요. 이제 표정과 말을 함께 보고 직접 답할게요.`);
+  if (state.hasKey) {
+    $("settings").open = false;
+    addMsg("bot", `Gemini(${state.model})와 연결됐어요. 이제 표정과 말을 함께 보고 직접 답할게요.`);
+  }
+}
+
+function clearKey() {
+  apiKey = "";
+  state.hasKey = false;
+  $("apiKey").value = "";
+  $("rememberKey").checked = false;
+  try { sessionStorage.removeItem("odm_key"); sessionStorage.removeItem("odm_model"); } catch {}
+  state.history = [];
+  updateKeyUI();
+  addMsg("bot", "API 키를 지웠어요. 이 브라우저에 남은 키가 없어요. 지금부터는 데모 모드로 답해요.");
+}
+
+function updateKeyUI() {
+  const badge = $("modeBadge");
+  badge.textContent = state.hasKey ? "Gemini 연결" : "데모 모드";
+  badge.className = "badge " + (state.hasKey ? "live" : "demo");
+  $("keyStatus").textContent = state.hasKey ? "✅ 키 적용됨 (내용은 표시하지 않아요)" : "키 없음";
+  $("clearKey").disabled = !state.hasKey;
+  $("demoNote").classList.toggle("hidden", state.hasKey);
 }
 
 try {
   const k = sessionStorage.getItem("odm_key");
   if (k) {
-    $("apiKey").value = k;
+    apiKey = k;
+    state.hasKey = true;
     $("model").value = sessionStorage.getItem("odm_model") || state.model;
+    state.model = $("model").value;
     $("rememberKey").checked = true;
-    applySettings();
   }
 } catch {}
+updateKeyUI();
 
+$("clearKey").addEventListener("click", clearKey);
 $("saveKey").addEventListener("click", applySettings);
 $("camBtn").addEventListener("click", startCamera);
 $("meshToggle").addEventListener("change", (e) => (state.showMesh = e.target.checked));

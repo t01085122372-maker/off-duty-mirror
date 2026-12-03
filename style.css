@@ -216,3 +216,4 @@ h3 { font-size: .9rem; }
 .release-circle.soft { transform: scale(.75); }
 .release-circle.out { transform: scale(.5); transition-duration: 8s; }
 .tag.read { color: var(--accent-2); border-color: #2f5458; white-space: normal; }
+.key-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
