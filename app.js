@@ -205,6 +205,7 @@ async function createLandmarker() {
     runningMode: "VIDEO",
     numFaces: 1,
     outputFaceBlendshapes: true,
+    outputFacialTransformationMatrixes: true, // 고개 각도(피치·요) 확인용
   });
   try {
     return await FaceLandmarker.createFromOptions(fileset, opts("GPU"));
@@ -282,9 +283,20 @@ function loop() {
         const earRatio = g.ear / baseEar;
         const closed = rawBlink > 0.45 || earRatio < 0.55 || g.ear < 0.12;
         const half = clamp(Math.max((rawBlink - 0.2) / 0.3, (0.85 - earRatio) / 0.3)); // 반쯤 감김 정도 0~1
-        state.eyeDebug = { blink: rawBlink, ear: g.ear, earRatio, closed };
-        processBlend(applyBaseline(rawB), now, { ...(geoDelta(g) || { browLower: 0, browKnit: 0 }), eyesClosed: closed, lidHalf: half });
-        if (!state.calibrating && !state.eyesClosed) setFaceStatus("얼굴 인식 중", true);
+        const pose = headPose(res.facialTransformationMatrixes?.[0]?.data);
+        state.eyeDebug = { blink: rawBlink, ear: g.ear, earRatio, closed, pose };
+        // 판정 보류 조건: 눈을 감았거나 감는 중(반쯤 감김 0.35 이상), 고개를 크게 젖히거나 돌림
+        let hold = null;
+        if (closed || half >= 0.35) hold = "eyes";
+        else if (pose && (Math.abs(pose.pitch) > 25 || Math.abs(pose.yaw) > 30)) hold = "pose";
+        const geoD = geoDelta(g) || { browLower: 0, browKnit: 0 };
+        // 고개가 조금 기울어도(피치 12° 이상) 2D 눈썹 거리가 왜곡되므로 기하 특징은 덜 믿는다
+        const poseTrust = pose ? 1 - clamp((Math.max(Math.abs(pose.pitch) - 12, Math.abs(pose.yaw) - 15, 0)) / 13) : 1;
+        processBlend(applyBaseline(rawB), now, {
+          browLower: geoD.browLower * poseTrust, browKnit: geoD.browKnit * poseTrust,
+          eyesClosed: closed, lidHalf: half, hold,
+        });
+        if (!state.calibrating && !state.holdReason) setFaceStatus("얼굴 인식 중", true);
       }
     } else if (!state.sim) {
       state.face.detected = false;
@@ -327,18 +339,73 @@ function geoDelta(g) {
   };
 }
 
+// 고개 각도: 얼굴 변환 행렬(4x4, 열 우선)에서 피치(위아래)·요(좌우) 각도를 구한다
+function headPose(m) {
+  if (!m || m.length < 16) return null;
+  const deg = 180 / Math.PI;
+  return { pitch: Math.atan2(m[6], m[10]) * deg, yaw: Math.asin(clamp(-m[2], -1, 1)) * deg };
+}
+
+/* 판정 보류(hold) ------------------------------------------------------
+ * 눈을 감거나 감는 중, 고개를 크게 젖히거나 돌린 동안은 감정 판정을 멈춘다.
+ * 보류가 시작되면 '눈이 감기기 시작하기 0.6초 전' 상태로 되돌려 고정한다
+ * (감기는 도중 프레임이 화남 등으로 잘못 계산된 것을 지우기 위해).
+ * 보류 중과 끝난 뒤 3초 동안은 먼저 말 걸기·표정 급변 판정도 하지 않는다.
+ * ------------------------------------------------------------------ */
+const snapshots = []; // 최근 2초 표정 상태 기록 (되돌리기용)
+function saveSnapshot(now) {
+  snapshots.push({
+    t: now, probs: state.face.probs ? { ...state.face.probs } : null, v: state.face.v, a: state.face.a,
+    officeSmile: state.officeSmile, verdict: state.lastVerdict, episode: state.episode ? { ...state.episode, levels: [...state.episode.levels] } : null,
+    lastB: state.lastB, lastFeat: state.lastFeat,
+  });
+  while (snapshots.length && now - snapshots[0].t > 2000) snapshots.shift();
+}
+function rollbackTo(target) {
+  let snap = null;
+  for (const sn of snapshots) if (sn.t <= target) snap = sn;
+  if (!snap) snap = snapshots[0];
+  if (snap) {
+    if (snap.probs) state.face.probs = { ...snap.probs };
+    state.face.v = snap.v; state.face.a = snap.a;
+    state.officeSmile = snap.officeSmile;
+    state.lastVerdict = snap.verdict;
+    state.episode = snap.episode;
+    state.lastB = snap.lastB; state.lastFeat = snap.lastFeat;
+  }
+  state.recent = state.recent.filter((r) => r.t <= target);
+  // 그래프에 이미 찍힌 보류 구간 점도 지운다
+  while (state.timeline.length && state.timeline.at(-1).ms > target) {
+    const p = state.timeline.pop();
+    for (const ds of timelineChart.data.datasets.slice(0, 2)) if (ds.data.length && ds.data.at(-1).x === p.t) ds.data.pop();
+  }
+}
+const HOLD_LABEL = { eyes: "눈을 감고 있어요 · 판정 잠시 멈춤", pose: "고개를 정면으로 해 주세요 · 판정 잠시 멈춤" };
+function setHold(reason, now) {
+  if (reason) {
+    if (!state.holdReason) {
+      state.holdSince = now;
+      rollbackTo(now - 600);
+      state.episode = null;
+      state.riseAt = null;
+    }
+    state.holdReason = reason;
+    state.eyesClosed = true; // 기존 코드와의 호환: '판정 멈춤' 상태
+    if (now - state.holdSince > 300 && !state.calibrating) setFaceStatus(HOLD_LABEL[reason], true);
+  } else if (state.holdReason) {
+    state.holdReason = null;
+    state.eyesClosed = false;
+    state.holdEndedAt = now;
+  }
+}
+
 // 카메라와 프리셋 시뮬레이션이 함께 쓰는 공통 처리
 function processBlend(b, now, geo = null) {
   const f = faceFeatures(b, geo);
-  // 눈 감음·깜빡임: 이 프레임은 감정 판정에서 빼고 직전 상태를 유지한다 (판정 보류)
-  if (f.eyesClosed) {
-    if (!state.eyesClosedSince) state.eyesClosedSince = now;
-    state.eyesClosed = now - state.eyesClosedSince > 400; // 0.4초 넘게 감고 있으면 '눈 감음' 상태로 표시
-    if (state.eyesClosed && !state.calibrating) setFaceStatus("눈을 감고 있어요 · 판정 잠시 멈춤", true);
-    return;
-  }
-  state.eyesClosedSince = null;
-  state.eyesClosed = false;
+  const hold = geo?.hold || (f.eyesClosed ? "eyes" : null);
+  setHold(hold, now);
+  if (hold) return;
+  saveSnapshot(now);
   trackEpisode(f, now);
   state.lastB = b;
   state.lastFeat = f;
@@ -483,8 +550,9 @@ function renderEyeDebug() {
   const d = state.eyeDebug;
   const el = $("eyeDebug");
   if (!d || !el) return;
-  el.textContent = `눈 감김 ${d.blink.toFixed(2)} · 눈 열림 ${Math.round(d.earRatio * 100)}% → ${d.closed ? "눈 감음 (판정 멈춤)" : "눈 뜸"}`;
-  el.classList.toggle("closed", d.closed);
+  const pose = d.pose ? ` · 고개 ${Math.round(d.pose.pitch)}°/${Math.round(d.pose.yaw)}°` : "";
+  el.textContent = `눈 감김 ${d.blink.toFixed(2)} · 눈 열림 ${Math.round(d.earRatio * 100)}%${pose} → ${state.holdReason ? "판정 멈춤" : "판정 중"}`;
+  el.classList.toggle("closed", !!state.holdReason);
 }
 
 function renderGauge() {
@@ -505,6 +573,9 @@ function renderGauge() {
 }
 
 function renderBars() {
+  const paused = !!state.holdReason;
+  barsEl.classList.toggle("paused", paused);
+  $("authCard").classList.toggle("paused", paused);
   const p = state.face.probs;
   if (!p) return;
   const top = Object.entries(p).sort((a, b) => b[1] - a[1])[0][0];
@@ -1514,6 +1585,7 @@ export function pickNudge(ctx) {
 
 async function nudgeTick() {
   if (!$("nudgeToggle").checked || NUDGE.busy || !state.face.detected || state.eyesClosed) return;
+  if (performance.now() - (state.holdEndedAt ?? -Infinity) < 3000) return; // 눈 감았다 뜬 직후는 급변 등으로 오인하기 쉬움
   if (!$("crisis").classList.contains("hidden") || $("sendBtn").disabled || release.timer) return;
   const now = performance.now();
   if (now - NUDGE.lastAny < 40000 || NUDGE.count >= 8) return;

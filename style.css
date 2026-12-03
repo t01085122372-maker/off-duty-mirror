@@ -245,3 +245,4 @@ h3 { font-size: .9rem; }
 .tag.nudge { color: var(--accent); }
 .chip.eye-debug { font-variant-numeric: tabular-nums; }
 .chip.eye-debug.closed { color: var(--accent-2); border-color: #2f5458; }
+.emo-bars.paused, .auth.paused { opacity: .35; filter: grayscale(.6); transition: opacity .2s; }
