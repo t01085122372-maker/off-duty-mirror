@@ -238,3 +238,8 @@ h3 { font-size: .9rem; }
 .crisis a { color: #fff; font-weight: 700; }
 .crisis .btn { justify-self: start; margin-top: 4px; }
 .msg.crisis-msg .bubble { border-color: #a2475a; background: #2c1d22; }
+
+/* 먼저 말 걸기 */
+.head-right { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.msg.nudge .bubble { border-style: dashed; border-color: var(--accent); }
+.tag.nudge { color: var(--accent); }

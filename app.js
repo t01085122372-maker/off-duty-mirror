@@ -224,6 +224,7 @@ async function startCamera() {
     $("stageMsg").classList.add("hidden");
     $("calibBtn").disabled = false;
     state.running = true;
+    state.camStartedAt = performance.now();
     setFaceStatus("얼굴 찾는 중…");
     requestAnimationFrame(loop);
   } catch (e) {
@@ -1131,6 +1132,7 @@ function addMsg(role, text, metaHTML = "") {
 }
 
 async function onSend(e) {
+  state.lastInputAt = performance.now();
   e.preventDefault();
   const input = $("chatInput");
   const text = input.value.trim();
@@ -1422,5 +1424,86 @@ function stopRelease() {
   $("releaseBtn").textContent = "😮‍💨 미소 내려놓기 30초";
 }
 
+/* ------------------------------------------------------------------ *
+ * 13. 먼저 말 걸기 (능동적 인터랙션)
+ *  사용자가 말을 꺼내기 전에도 표정 변화를 보고 AI가 먼저 짧게 말을 건다.
+ *  트리거(우선순위 순):
+ *   ① 업무용 미소 지속: 입만 웃는 고정 미소가 8초 이상
+ *   ② 부정 표정 지속: 표정 쾌-불쾌가 10초 내내 -0.3 미만
+ *   ③ 표정 급변: 3초 사이 쾌-불쾌가 0.6 이상 떨어짐
+ *   ④ 표정이 풀림: 첫 메시지 이후, 퇴근 직후보다 쾌-불쾌가 0.4 이상 오른 상태가 10초 유지 (긍정 피드백)
+ *   ⑤ 입력 없음: 얼굴은 보이는데 45초 동안 아무 입력이 없음 (입력창에 쓰는 중이면 제외)
+ *  쿨다운: 먼저 말 걸기끼리 최소 40초 간격, 같은 트리거는 2분에 한 번, 세션당 최대 8번.
+ *  위기 안내가 떠 있거나 답장을 기다리는 중에는 말을 걸지 않는다. 토글로 끌 수 있다.
+ * ------------------------------------------------------------------ */
+const NUDGE = { lastAny: -Infinity, last: {}, count: 0, busy: false };
+const NUDGE_TEXT = {
+  office_smile: [
+    "웃고 계신데 눈가는 쉬고 있는 것 같아요. 혹시 아직 업무 모드인가요? 여기서는 안 웃어도 괜찮아요.",
+    "미소가 꽤 오래 그대로예요. 오늘 하루 종일 그 얼굴로 버티셨죠. 잠깐 입꼬리 힘을 풀어 볼까요?",
+  ],
+  neg_tense: ["미간에 힘이 꽤 들어가 있어요. 오늘 마음에 걸린 일이 있었나요?", "표정에 아직 긴장이 남아 있어 보여요. 무슨 일이 있었는지 한 줄만 적어 줄래요?"],
+  neg_down: ["표정이 많이 지쳐 보여요. 오늘 어떤 하루였는지 편하게 들려주세요.", "얼굴에 피곤함이 묻어나요. 지금 제일 무거운 게 뭔지 말해 줄 수 있어요?"],
+  sudden_drop: ["방금 표정이 확 바뀌었어요. 뭔가 떠올랐나요?", "방금 얼굴이 살짝 굳었어요. 생각난 장면이 있으면 말해 줘도 돼요."],
+  improved: ["처음 앉았을 때보다 표정이 한결 풀렸어요. 지금 기분은 어때요?", "얼굴이 조금 편안해졌어요. 이야기한 게 도움이 됐다면 좋겠어요."],
+  idle: ["편하게 한 단어만 적어도 괜찮아요. 오늘을 한 단어로 하면 뭘까요?", "말하기 어려우면 '미소 내려놓기 30초'부터 해 봐도 좋아요."],
+};
+const NUDGE_REASON = {
+  office_smile: "업무용 미소 지속", neg_tense: "긴장된 표정 지속", neg_down: "지친 표정 지속",
+  sudden_drop: "표정 급변", improved: "표정이 풀림", idle: "입력 없음",
+};
+
+export function pickNudge(ctx) {
+  // ctx: { officeSmile, recentV: [최근 10초 쾌-불쾌, 1초 간격], recentA, beforeV, hasMessaged, idleMs, typing }
+  const v = ctx.recentV;
+  if (ctx.officeSmile) return "office_smile";
+  if (v.length >= 10 && v.slice(-10).every((x) => x < -0.3)) return mean(ctx.recentA.slice(-10)) >= 0 ? "neg_tense" : "neg_down";
+  if (v.length >= 4 && v.at(-4) - v.at(-1) > 0.6 && v.at(-1) < 0) return "sudden_drop";
+  if (ctx.hasMessaged && ctx.beforeV !== null && v.length >= 10 && v.slice(-10).every((x) => x - ctx.beforeV > 0.4)) return "improved";
+  if (ctx.idleMs > 45000 && !ctx.typing) return "idle";
+  return null;
+}
+
+async function nudgeTick() {
+  if (!$("nudgeToggle").checked || NUDGE.busy || !state.face.detected) return;
+  if (!$("crisis").classList.contains("hidden") || $("sendBtn").disabled || release.timer) return;
+  const now = performance.now();
+  if (now - NUDGE.lastAny < 40000 || NUDGE.count >= 8) return;
+  const tl = state.timeline.slice(-10);
+  const key = pickNudge({
+    officeSmile: state.officeSmile,
+    recentV: tl.map((p) => p.v), recentA: tl.map((p) => p.a),
+    beforeV: state.beforeVA ? state.beforeVA.v : null,
+    hasMessaged: !!state.firstMessageAt,
+    idleMs: now - (state.lastInputAt || state.camStartedAt || now),
+    typing: $("chatInput").value.trim().length > 0,
+  });
+  if (!key || now - (NUDGE.last[key] ?? -Infinity) < 120000) return;
+  NUDGE.busy = true;
+  NUDGE.lastAny = now;
+  NUDGE.last[key] = now;
+  NUDGE.count++;
+  let text = NUDGE_TEXT[key][(NUDGE.count + 1) % 2];
+  if (state.hasKey) {
+    try {
+      const face = faceSnapshot();
+      const out = await callGemini(
+        [...state.history.slice(-6), { role: "user", parts: [{ text: `[먼저 말 걸기 상황] ${NUDGE_REASON[key]}\n${describeFace(face)}` }] }],
+        "너는 '퇴근 거울'의 감정 정리 도우미야. 사용자가 아직 말을 하지 않았지만 표정 변화가 감지돼서 네가 먼저 말을 거는 상황이야. " +
+          "감지된 상황을 관찰형으로 부드럽게 짚고, 부담 없는 질문이나 제안 하나로 끝내. 한국어 존댓말 1~2문장, 숫자·퍼센트 금지, 단정 금지. 평문만 출력.",
+        false
+      );
+      if (out.trim()) text = out.trim();
+    } catch (err) {
+      console.warn("먼저 말 걸기 Gemini 실패, 기본 문구 사용:", hideKey(err.message));
+    }
+  }
+  addMsg("bot nudge", text, `<span class="tag nudge">🔔 먼저 말 걸기 · ${NUDGE_REASON[key]}</span>`);
+  state.history.push({ role: "model", parts: [{ text: JSON.stringify({ reply: text, nudge: NUDGE_REASON[key] }) }] });
+  logEvent("nudge", NUDGE_REASON[key]);
+  NUDGE.busy = false;
+}
+setInterval(nudgeTick, 1000);
+
 // 테스트/디버깅용 (콘솔에서 확인 가능)
-window.__odm = { state, textCues, textWeight, faceFeatures, judgeEpisode, detectMismatch, lexiconScore, zoneOf, detectOfficeSmile, setPreset };
+window.__odm = { state, pickNudge, NUDGE, textCues, textWeight, faceFeatures, judgeEpisode, detectMismatch, lexiconScore, zoneOf, detectOfficeSmile, setPreset };
