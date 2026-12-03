@@ -755,14 +755,55 @@ export function detectMismatch(face, text) {
   return null;
 }
 
-// 두 신호를 합친 최종 감정 좌표: 불일치 시 억눌린 쪽(말 또는 표정)에 더 무게를 둔다
+/* 말의 감정 강도·명확도 --------------------------------------------------
+ * 강조 부사, 욕설, 느낌표·반복, 직접적인 감정 표현은 강도/명확도를 올리고
+ * "좀, 그냥, 뭐, 모르겠다, 늘 있는 일" 같은 얼버무림·축소 표현은 명확도를 내린다.
+ * ------------------------------------------------------------------ */
+const CUES = {
+  boost: ["너무", "진짜", "정말", "완전", "엄청", "되게", "겁나", "개빡", "개짜증", "미치겠", "미쳤", "죽겠", "죽을", "최악", "극혐", "진심", "제일", "절대", "도저히", "끔찍"],
+  swear: ["씨발", "시발", "ㅅㅂ", "ㅆㅂ", "존나", "졸라", "ㅈㄴ", "개새", "미친놈", "미친년", "빡쳐", "빡친"],
+  direct: ["화나", "화가 나", "짜증나", "짜증 나", "우울해", "슬퍼", "힘들어", "지쳤어", "불안해", "무서워", "행복해", "기뻐", "좋아", "싫어", "억울해", "서러워", "외로워"],
+  hedge: ["좀", "조금", "약간", "그냥", "뭐", "그런가", "모르겠", "글쎄", "괜찮", "별로", "그럭저럭", "늘 있는", "원래 그", "다들 그", "어쩔 수"],
+};
+export function textCues(text) {
+  const has = (w) => text.includes(w);
+  const boost = CUES.boost.filter(has), swear = CUES.swear.filter(has), direct = CUES.direct.filter(has), hedge = CUES.hedge.filter(has);
+  const bangs = (text.match(/!/g) || []).length;
+  const repeats = (text.match(/(ㅠ|ㅜ|ㅡ|ㅋ|ㅎ|\.|\?){2,}|(.)\2{2,}/g) || []).length;
+  const intensity = clamp(0.2 + 0.15 * boost.length + 0.3 * swear.length + 0.15 * direct.length + 0.08 * Math.min(bangs, 3) + 0.08 * Math.min(repeats, 2));
+  const clarity = clamp(0.5 + 0.2 * direct.length + 0.1 * boost.length + 0.15 * swear.length - 0.15 * hedge.length);
+  const cues = [
+    ...swear.map((w) => `욕설 '${w}'`), ...boost.map((w) => `강조 '${w}'`), ...direct.map((w) => `직접 표현 '${w}'`),
+    ...(bangs ? [`느낌표 ${bangs}개`] : []), ...(repeats ? ["반복 표현"] : []), ...hedge.map((w) => `얼버무림 '${w}'`),
+  ];
+  return { intensity, clarity, cues };
+}
+
+// 두 신호를 합친 최종 감정 좌표 ------------------------------------------
+// 고정 비율이 아니라, 각 신호가 얼마나 '강하고 믿을 만한지'로 비중을 정한다.
+//   말의 힘  = 0.2 + 0.8 × (말 강도 × 0.6 + 명확도 × 0.4)
+//   표정의 힘 = 0.2 + 0.8 × (표정 감정 세기 × 진정성 점수)
+//   말 비중  = 말의 힘 / (말의 힘 + 표정의 힘), 15~90% 사이로 제한
+// 그 위에 불일치 규칙을 덧씌운다:
+//   업무용 미소(표정은 웃는데 말은 부정) → 말 비중 최소 55% + 30% × 말 세기 (말이 셀수록 더 믿음)
+//   괜찮은 척(말은 괜찮은데 표정은 부정) → 말 비중 최대 35% (단, 말이 아주 강하고 분명하면 예외)
+export function textWeight(face, text, mismatch) {
+  if (!face) return 1;
+  const tc = text.cues || { intensity: 0.3, clarity: 0.5 };
+  const textStrength = tc.intensity * 0.6 + tc.clarity * 0.4;
+  const textPower = 0.2 + 0.8 * textStrength;
+  const faceEmotional = 1 - (face.probs["무표정"] ?? 50) / 100;
+  const authenticity = face.posed ? face.posed.score : 1;
+  const facePower = 0.2 + 0.8 * faceEmotional * authenticity;
+  let w = clamp(textPower / (textPower + facePower), 0.15, 0.9);
+  if (mismatch?.type === "masked_smile") w = Math.max(w, 0.55 + 0.3 * textStrength);
+  if (mismatch?.type === "fake_fine" && !(tc.intensity > 0.7 && tc.clarity > 0.7)) w = Math.min(w, 0.35);
+  return w;
+}
 function fuse(face, text, mismatch) {
-  if (!face) return { v: text.v, a: text.a };
-  let wText = 0.5;
-  if (mismatch?.type === "masked_smile") wText = 0.75;
-  if (mismatch?.type === "fake_fine") wText = 0.25;
-  if (face.posed?.posed && mismatch?.type !== "fake_fine") wText = Math.max(wText, 0.75); // 꾸민 표정이면 말 쪽을 더 믿는다
-  return { v: wText * text.v + (1 - wText) * face.v, a: wText * text.a + (1 - wText) * face.a };
+  const wText = textWeight(face, text, mismatch);
+  if (!face) return { v: text.v, a: text.a, wText };
+  return { v: wText * text.v + (1 - wText) * face.v, a: wText * text.a + (1 - wText) * face.a, wText };
 }
 
 // 언어(말)-비언어(표정) 일치 상태 배너
@@ -798,6 +839,8 @@ const SYSTEM_PROMPT = `너는 "퇴근 거울"이라는 감정 정리 도우미�
  "hidden_emotion": "말과 표정을 합쳐 추정한, 겉으로 드러나지 않은 감정 한 단어 (없으면 text_emotion과 같게)",
  "text_valence": -1.0~1.0 (말의 쾌-불쾌. "늘 있는 일이지", "괜찮아요" 같은 축소·체념 표현 뒤의 부정적 사건도 반영),
  "text_arousal": -1.0~1.0 (말의 각성: 분노·긴장은 +, 피곤·무기력은 -),
+ "text_intensity": 0.0~1.0 (말의 감정 세기: 욕설·강조·느낌표·직접적인 감정 표현이면 높게, 담담하면 낮게),
+ "text_clarity": 0.0~1.0 (감정이 얼마나 분명히 드러났는지: "화나", "너무 힘들어"처럼 분명하면 높게, "그냥 뭐", "괜찮아요"처럼 얼버무리면 낮게),
  "reading": "표정과 말에서 읽은 것을 한 문장으로. 예: 표정은 ○○, 말에는 ○○, 그래서 실제로는 ○○에 가까워 보임",
  "reply": "사용자에게 할 답장 (한국어, 3~4문장)",
  "music": { "title": "지금 감정에 맞는 플레이리스트 주제 (짧게)", "query": "유튜브 검색어" },
@@ -875,7 +918,7 @@ function describeFace(face, mismatchHint) {
  * ------------------------------------------------------------------ */
 // 감정 사전: 감정노동 상황에서 자주 나오는 표현을 감정별로 묶음 (데모 모드와 1차 판정에 사용)
 const EMO_LEX = [
-  { emo: "분노", v: -0.8, a: 0.7, words: ["화나", "화났", "열받", "짜증", "빡치", "소리 지", "소리를", "고함", "욕을", "욕하", "진상", "따지", "막말", "반말"] },
+  { emo: "분노", v: -0.8, a: 0.7, words: ["화나", "화났", "열받", "짜증", "빡치", "소리 지", "소리를", "고함", "욕을", "욕하", "진상", "따지", "막말", "반말", "빡쳐", "개빡", "씨발", "시발", "ㅅㅂ", "ㅆㅂ", "미치겠", "돌겠", "어이없"] },
   { emo: "억울함", v: -0.7, a: 0.4, words: ["억울", "내 잘못", "왜 나", "서럽", "서러", "혼났", "혼나", "탓을"] },
   { emo: "지침", v: -0.6, a: -0.6, words: ["지쳤", "지친", "지침", "피곤", "힘들", "힘드", "녹초", "기운", "죽겠", "졸려", "무기력", "방전", "안 괜찮", "괜찮지 않"] },
   { emo: "슬픔", v: -0.7, a: -0.4, words: ["슬프", "슬펐", "우울", "울었", "울고", "눈물", "외롭", "서운", "속상"] },
@@ -895,7 +938,7 @@ export function lexiconScore(text) {
       hits.push({ ...g, word: w, at: t.indexOf(w) });
     }
   }
-  if (!hits.length) return { v: 0, a: 0, emotion: "담담함", emotions: [], hits: [] };
+  if (!hits.length) return { v: 0, a: 0, emotion: "담담함", emotions: [], hits: [], cues: textCues(text) };
   const count = {};
   for (const h of hits) count[h.emo] = (count[h.emo] || 0) + 1;
   const emotions = Object.keys(count).sort((x, y) => count[y] - count[x]);
@@ -904,9 +947,10 @@ export function lexiconScore(text) {
   // 부정 표현이 하나라도 섞이면 긍정 단어("괜찮", "늘 있는 일")보다 무게를 더 둔다 (축소·체념 화법)
   const w = (h) => (h.v < 0 ? 1.5 : 1);
   const sw = hits.reduce((n, h) => n + w(h), 0);
-  const v = clamp((hits.reduce((n, h) => n + h.v * w(h), 0) / sw) * strength, -1, 1);
+  const cues = textCues(text);
+  const v = clamp((hits.reduce((n, h) => n + h.v * w(h), 0) / sw) * strength * (0.75 + 0.35 * cues.intensity), -1, 1);
   const a = clamp(mean(hits.map((h) => h.a)) * strength, -1, 1);
-  return { v, a, emotion: emotions[0], emotions, hits, negShare };
+  return { v, a, emotion: emotions[0], emotions, hits, negShare, cues };
 }
 
 // 사용자 문장에서 감정 단어가 들어 있는 짧은 구절을 뽑아 인용 (예: "소리 지르는 고객 세 명")
@@ -1094,6 +1138,14 @@ async function onSend(e) {
         a: clamp(Number(ai.text_arousal) || 0, -1, 1),
         emotion: ai.text_emotion || "",
       };
+      // 강도·명확도: Gemini 판단과 규칙 기반 단서의 평균 (한쪽이 빠지면 다른 쪽 사용)
+      const lc = lex.cues;
+      const gi = Number(ai.text_intensity), gc = Number(ai.text_clarity);
+      analysis.cues = {
+        intensity: Number.isFinite(gi) ? (clamp(gi) + lc.intensity) / 2 : lc.intensity,
+        clarity: Number.isFinite(gc) ? (clamp(gc) + lc.clarity) / 2 : lc.clarity,
+        cues: lc.cues,
+      };
       reply = ai.reply;
       reading = ai.reading || "";
       if (ai.hidden_emotion && ai.hidden_emotion !== ai.text_emotion) reading += ` (숨은 감정: ${ai.hidden_emotion})`;
@@ -1120,7 +1172,8 @@ async function onSend(e) {
     const faceTag = face ? `<span class="tag">표정: ${face.dominant} ${face.dominantPct}%</span>` : `<span class="tag">카메라 꺼짐</span>`;
     userDiv.insertAdjacentHTML("beforeend",
       `<div class="meta">${faceTag}<span class="tag">말: ${escapeHTML(analysis.emotion)} (${analysis.v.toFixed(2)})</span>${
-        mismatch ? `<span class="tag mis">${mismatch.title}</span>` : ""}</div>`);
+        mismatch ? `<span class="tag mis">${mismatch.title}</span>` : ""}<span class="tag weight" title="강도 ${analysis.cues.intensity.toFixed(2)} · 명확도 ${analysis.cues.clarity.toFixed(2)}${
+        analysis.cues.cues.length ? " · " + escapeHTML(analysis.cues.cues.join(", ")) : ""}">반영 비율 말 ${Math.round(fused.wText * 100)}% · 표정 ${100 - Math.round(fused.wText * 100)}%</span></div>`);
     typing.remove();
     addMsg("bot", reply,
       (reading ? `<span class="tag read">🪞 ${escapeHTML(reading)}</span>` : "") +
@@ -1322,4 +1375,4 @@ function stopRelease() {
 }
 
 // 테스트/디버깅용 (콘솔에서 확인 가능)
-window.__odm = { state, faceFeatures, judgeEpisode, detectMismatch, lexiconScore, zoneOf, detectOfficeSmile, setPreset };
+window.__odm = { state, textCues, textWeight, faceFeatures, judgeEpisode, detectMismatch, lexiconScore, zoneOf, detectOfficeSmile, setPreset };

@@ -229,3 +229,4 @@ h3 { font-size: .9rem; }
 .auth-checks li.ok { color: var(--pos); }
 .auth-checks li.no { color: var(--neg); }
 @media (max-width: 680px) { .auth-checks { grid-template-columns: 1fr; } }
+.tag.weight { color: var(--accent); cursor: help; }
