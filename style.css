@@ -217,3 +217,15 @@ h3 { font-size: .9rem; }
 .release-circle.out { transform: scale(.5); transition-duration: 8s; }
 .tag.read { color: var(--accent-2); border-color: #2f5458; white-space: normal; }
 .key-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+/* 표정 진정성 카드 */
+.auth { margin-top: 6px; }
+.auth-title { margin: 0 0 6px; font-size: .85rem; }
+.auth .emo-fill { background: var(--neu); }
+.auth.genuine .emo-fill { background: var(--pos); }
+.auth.posed .emo-fill { background: var(--warn); }
+.auth.posed .auth-title { color: var(--warn); font-weight: 700; }
+.auth-checks { list-style: none; padding: 0; margin: 8px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; font-size: .76rem; }
+.auth-checks li.ok { color: var(--pos); }
+.auth-checks li.no { color: var(--neg); }
+@media (max-width: 680px) { .auth-checks { grid-template-columns: 1fr; } }

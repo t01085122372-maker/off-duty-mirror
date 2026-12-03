@@ -97,7 +97,7 @@ function applyBaseline(b) {
   return out;
 }
 
-export function faceFeatures(b) {
+export function faceFeatures(b, geo = null) {
   const g = (k) => b[k] || 0;
   const pair = (k) => (g(k + "Left") + g(k + "Right")) / 2;
   const smile = pair("mouthSmile");
@@ -112,17 +112,29 @@ export function faceFeatures(b) {
   const mouthPress = pair("mouthPress");
   const noseSneer = pair("noseSneer");
   const mouthStretch = pair("mouthStretch");
+  const asym = (k) => {
+    const L = g(k + "Left"), R = g(k + "Right");
+    return L + R > 0.15 ? Math.abs(L - R) / (L + R) : 0;
+  };
+  // 랜드마크 기하 특징(기준 얼굴 대비): 눈썹-눈 거리 감소(눈썹 내림), 양 눈썹 안쪽 거리 감소(미간 좁힘)
+  const browLower = geo ? geo.browLower : 0;
+  const browKnit = geo ? geo.browKnit : 0;
 
   // 기본 감정 점수 (AU 조합 근사)
   const raw = {
     happy: clamp(smile * 1.1 + cheekSquint * 0.2),                           // AU6 + AU12
     sad: clamp(frown * 0.9 + browInnerUp * 0.7 - smile * 0.6),                // AU1 + AU15
-    angry: clamp(browDown * 0.9 + noseSneer * 0.6 + mouthPress * 0.4 - smile * 0.5), // AU4 + AU9 + AU24
+    // 화남: 블렌드셰이프 browDown은 실제 찡그림에서도 값이 작게 나오는 편이라
+    // 랜드마크로 잰 눈썹 내림·미간 좁힘(AU4), 눈꺼풀 긴장(AU7), 입술 압착(AU24)을 함께 본다
+    angry: clamp(
+      browDown * 1.3 + browLower * 0.7 + browKnit * 0.7 + noseSneer * 0.8 + mouthPress * 0.5 +
+        (browDown + browLower + browKnit > 0.25 ? eyeSquint * 0.4 : 0) - smile * 0.7 - browInnerUp * 0.3
+    ), // AU4 + AU7 + AU9 + AU24
     surprise: clamp(jawOpen * 0.6 + eyeWide * 0.7 + browOuterUp * 0.5 - browDown * 0.3), // AU1+2 + AU5 + AU26
     fear: clamp(browInnerUp * 0.5 + eyeWide * 0.5 + mouthStretch * 0.6 - smile * 0.5 - jawOpen * 0.3), // AU1 + AU5 + AU20
   };
   const peak = Math.max(...Object.values(raw));
-  raw.neutral = clamp(0.55 - peak);
+  raw.neutral = clamp(0.45 - peak);
   const sum = Object.values(raw).reduce((a, x) => a + x, 0) || 1;
   const probs = {};
   for (const k in raw) probs[k] = raw[k] / sum;
@@ -140,7 +152,20 @@ export function faceFeatures(b) {
 
   // 뒤센 미소(진짜 웃음) 지표: 입꼬리(AU12) 대비 눈가 주름(AU6) 비율
   const duchenne = smile > 0.05 ? (eyeSquint + cheekSquint) / 2 / smile : 0;
-  return { probs, v, a, smile, duchenne };
+
+  // 꾸민 표정 판단용: 감정별 '흉내 내기 어려운 근육'(Ekman의 reliable muscles)이 함께 움직였는지와 좌우 비대칭
+  const markers = {
+    happy: { ok: duchenne >= 0.45, name: "눈가 주름(AU6) 동반" },
+    angry: { ok: eyeSquint > 0.15 || mouthPress > 0.15 || browKnit > 0.25, name: "눈꺼풀 긴장·입술 압착·미간 좁힘 동반" },
+    sad: { ok: browInnerUp > 0.2, name: "눈썹 안쪽 올림(AU1) 동반" },
+    fear: { ok: browInnerUp > 0.2 && eyeWide > 0.2, name: "눈썹 안쪽 올림 + 눈 크게 뜸 동반" },
+    surprise: { ok: (browOuterUp > 0.15 || browInnerUp > 0.15) && eyeWide > 0.15, name: "눈썹 올림 + 눈 크게 뜸 동반" },
+  };
+  const asymmetry = {
+    happy: asym("mouthSmile"), angry: asym("browDown"), sad: asym("mouthFrown"),
+    fear: asym("eyeWide"), surprise: asym("eyeWide"),
+  };
+  return { probs, raw, v, a, smile, duchenne, markers, asymmetry };
 }
 
 // 업무용(고정된) 미소: 최근 8초 이상 입꼬리가 올라가 있는데
@@ -236,8 +261,10 @@ function loop() {
 
       if (!state.sim) {
         const rawB = blendMap(res.faceBlendshapes[0].categories);
-        if (state.calibrating) collectCalibration(rawB, now);
-        processBlend(applyBaseline(rawB), now);
+        const g = faceGeometry(lm);
+        if (state.calibrating) collectCalibration(rawB, now, g);
+        else autoGeomBase(g);
+        processBlend(applyBaseline(rawB), now, geoDelta(g));
         if (!state.calibrating) setFaceStatus("얼굴 인식 중", true);
       }
     } else if (!state.sim) {
@@ -248,9 +275,38 @@ function loop() {
   requestAnimationFrame(loop);
 }
 
+// 랜드마크 기하 특징: 눈 사이 거리(IOD)로 나눠 얼굴 크기·거리와 무관하게 만든다
+const P = (lm, i) => ({ x: lm[i].x * (overlay.width / overlay.height || 1), y: lm[i].y });
+const dist = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+function faceGeometry(lm) {
+  const iod = dist(P(lm, 33), P(lm, 263)) || 1;               // 양 눈 바깥 끝
+  const browEye = (dist(P(lm, 105), P(lm, 159)) + dist(P(lm, 334), P(lm, 386))) / 2 / iod; // 눈썹 중간-윗눈꺼풀
+  const innerBrow = dist(P(lm, 55), P(lm, 285)) / iod;          // 양 눈썹 안쪽 끝 (미간)
+  return { browEye, innerBrow };
+}
+// 기준 얼굴: '무표정 기준 잡기'를 하면 그 값을, 안 하면 얼굴이 처음 잡힌 1.5초 평균을 자동으로 쓴다
+function autoGeomBase(g) {
+  if (state.geomBase) return;
+  const buf = (state.geomBuf ||= []);
+  buf.push(g);
+  if (buf.length >= 45) {
+    state.geomBase = { browEye: mean(buf.map((x) => x.browEye)), innerBrow: mean(buf.map((x) => x.innerBrow)), auto: true };
+    state.geomBuf = [];
+  }
+}
+function geoDelta(g) {
+  const B = state.geomBase;
+  if (!B) return null;
+  return {
+    browLower: clamp(((B.browEye - g.browEye) / B.browEye) * 6),   // 약 15% 내려가면 ≈ 0.9
+    browKnit: clamp(((B.innerBrow - g.innerBrow) / B.innerBrow) * 8), // 약 10% 좁아지면 ≈ 0.8
+  };
+}
+
 // 카메라와 프리셋 시뮬레이션이 함께 쓰는 공통 처리
-function processBlend(b, now) {
-  const f = faceFeatures(b);
+function processBlend(b, now, geo = null) {
+  const f = faceFeatures(b, geo);
+  trackEpisode(f, now);
   state.lastB = b;
   state.lastFeat = f;
   const F = state.face;
@@ -262,6 +318,59 @@ function processBlend(b, now) {
   state.recent.push({ t: now, smile: f.smile, duchenne: f.duchenne, v: F.v, a: F.a });
   while (state.recent.length && now - state.recent[0].t > 10000) state.recent.shift();
   state.officeSmile = detectOfficeSmile(state.recent, now);
+}
+
+/* 꾸민 표정 판정 ------------------------------------------------------
+ * 한 번의 표정(에피소드)을 '시작 → 유지 → 끝'으로 추적하며 4가지 기준을 본다.
+ *  ① 핵심 근육 동반: 의도적으로 움직이기 어려운 근육이 함께 움직였는가 (예: 미소의 눈가 주름)
+ *  ② 좌우 대칭: 꾸민 표정은 한쪽만 더 움직이는 경우가 많다 (비대칭 지수 0.3 이상이면 의심)
+ *  ③ 시작 속도: 스위치 켜듯 0.15초 안에 확 올라오면 의도적인 표정일 가능성
+ *  ④ 지속 시간: 같은 세기로 6초 넘게 굳어 있으면 '붙여 놓은' 표정일 가능성
+ * 4개 중 통과 비율로 진정성 점수(0~1)를 매기고, 0.55 미만이면 '꾸민 표정 가능성'으로 표시한다.
+ * ------------------------------------------------------------------ */
+const EP_ON = 0.35, EP_OFF = 0.2, EP_RISE = 0.1;
+export function judgeEpisode(ep, now) {
+  const dur = (ep.end || now) - ep.start;
+  const checks = [
+    { key: "marker", label: ep.markerName, ok: ep.markerHits / ep.frames >= 0.5, w: 0.4 },
+    { key: "sym", label: "좌우 대칭", ok: ep.asymSum / ep.frames < 0.3, w: 0.2 },
+    { key: "onset", label: "자연스러운 시작 속도", ok: ep.onsetMs === null || ep.onsetMs >= 150, w: 0.2 },
+    { key: "hold", label: "자연스러운 지속 시간", ok: !(dur > 6000 && std(ep.levels.slice(-150)) < 0.05), w: 0.2 },
+  ];
+  const score = checks.reduce((n, c) => n + (c.ok ? c.w : 0), 0);
+  return { emotion: ep.emotion, label: EMOTIONS.find((e) => e.key === ep.emotion).label, checks, score, posed: score < 0.55, dur, live: !ep.end };
+}
+function trackEpisode(f, now) {
+  const keys = ["happy", "angry", "sad", "fear", "surprise"];
+  const top = keys.reduce((m, k) => (f.raw[k] > f.raw[m] ? k : m), keys[0]);
+  const lvl = f.raw[top];
+  let ep = state.episode;
+  // 표정이 올라오기 시작한 시점(0.1 이상)을 기억해 두었다가 시작 속도를 잰다
+  if (!ep && lvl >= EP_RISE && !state.riseAt?.[top]) state.riseAt = { [top]: now };
+  if (!ep && lvl < EP_RISE) state.riseAt = null;
+  if (!ep && lvl >= EP_ON) {
+    const riseAt = state.riseAt?.[top];
+    ep = state.episode = {
+      emotion: top, start: now, end: null, frames: 0, markerHits: 0, asymSum: 0, levels: [],
+      onsetMs: riseAt ? now - riseAt : null, markerName: f.markers[top].name,
+    };
+  }
+  if (!ep) return;
+  const L = f.raw[ep.emotion];
+  if (L < EP_OFF || (ep.emotion !== top && f.raw[top] > L + 0.2)) {
+    ep.end = now;
+    state.lastVerdict = judgeEpisode(ep, now);
+    state.lastVerdictAt = now;
+    state.episode = null;
+    state.riseAt = null;
+    return;
+  }
+  ep.frames++;
+  ep.levels.push(L);
+  if (ep.levels.length > 400) ep.levels.shift();
+  if (f.markers[ep.emotion].ok) ep.markerHits++;
+  ep.asymSum += f.asymmetry[ep.emotion];
+  if (ep.frames >= 10) state.lastVerdict = judgeEpisode(ep, now);
 }
 
 // 프리셋 시뮬레이션: 약 30fps로 가상 블렌드셰이프를 흘려 보낸다 (업무용 미소는 거의 고정)
@@ -298,15 +407,17 @@ function drawMesh(lm) {
 }
 
 // 무표정 기준 잡기: 사람마다 평소 얼굴(입꼬리 모양 등)이 달라 생기는 치우침을 줄인다
-function collectCalibration(rawB, now) {
+function collectCalibration(rawB, now, g) {
   const c = state.calibrating;
   c.samples.push(rawB);
+  (c.geo ||= []).push(g);
   const left = Math.ceil((c.until - now) / 1000);
   setFaceStatus(`무표정 유지… ${Math.max(left, 0)}초`);
   if (now >= c.until) {
     const base = {};
     for (const k in c.samples[0]) base[k] = mean(c.samples.map((s) => s[k] || 0));
     state.baseline = base;
+    state.geomBase = { browEye: mean(c.geo.map((x) => x.browEye)), innerBrow: mean(c.geo.map((x) => x.innerBrow)), auto: false };
     state.calibrating = null;
     state.recent = [];
     $("calibBtn").textContent = "기준 다시 잡기";
@@ -327,17 +438,21 @@ barsEl.innerHTML = EMOTIONS.map(
     </div>`
 ).join("");
 
-// 미소 진정성 게이지: 입꼬리(AU12)와 눈가(AU6) 움직임을 나란히 보여 준다 (뒤센 미소 개념)
+// 표정 진정성 카드: 지금(또는 방금) 표정이 자연스러운지 4가지 기준으로 보여 준다
 function renderGauge() {
-  const d = state.lastFeat;
-  if (!d) return;
-  const b = state.lastB;
-  const eye = (((b.eyeSquintLeft || 0) + (b.eyeSquintRight || 0) + (b.cheekSquintLeft || 0) + (b.cheekSquintRight || 0)) / 4);
-  $("gMouth").style.width = Math.round(clamp(d.smile) * 100) + "%";
-  $("gEye").style.width = Math.round(clamp(eye) * 100) + "%";
-  $("duchenne").textContent = d.smile < 0.2 ? "지금은 미소가 거의 없어요."
-    : d.duchenne < 0.45 ? "입만 웃고 있어요. 혹시 아직 업무 중인 얼굴인가요?"
-    : "눈까지 함께 웃고 있어요. 진짜 웃음에 가까워요.";
+  const v = recentVerdict();
+  const el = $("authCard");
+  if (!v) {
+    el.className = "auth";
+    $("authTitle").textContent = "표정이 나타나면 자연스러운 표정인지 함께 살펴볼게요";
+    $("authChecks").innerHTML = "";
+    $("authFill").style.width = "0%";
+    return;
+  }
+  el.className = "auth " + (v.posed ? "posed" : "genuine");
+  $("authTitle").textContent = `${v.label} · ${v.posed ? "꾸민 표정일 수 있어요" : "자연스러운 표정에 가까워요"} (${Math.round(v.score * 100)}점)${v.live ? "" : " · 방금 전"}`;
+  $("authChecks").innerHTML = v.checks.map((c) => `<li class="${c.ok ? "ok" : "no"}">${c.ok ? "✓" : "✗"} ${c.label}</li>`).join("");
+  $("authFill").style.width = Math.round(v.score * 100) + "%";
 }
 
 function renderBars() {
@@ -600,17 +715,27 @@ function faceSnapshot() {
     secondPct: Math.round(sorted[1][1] * 100),
     probs: Object.fromEntries(EMOTIONS.map((e) => [e.label, Math.round(probs[e.key] * 100)])),
     officeSmile: state.officeSmile,
+    posed: recentVerdict(),
     zone: zoneOf(v, a).name,
     startZone: startVA ? zoneOf(startVA.v, startVA.a).name : null,
     dv: startVA ? v - startVA.v : null,
   };
 }
 
+// 최근 8초 안의 진정성 판정 (진행 중이거나 막 끝난 표정)
+function recentVerdict() {
+  const v = state.lastVerdict;
+  if (!v) return null;
+  if (!v.live && performance.now() - state.lastVerdictAt > 8000) return null;
+  return v;
+}
+
 // 표정과 말의 정서가(Valence)가 반대 방향이면 "불일치"
 export function detectMismatch(face, text) {
   if (!face || !text) return null;
   const faceUp = face.v > 0.15 || face.smile > 0.4;
-  if ((faceUp || face.officeSmile) && text.v < -0.2) {
+  const posedSmile = face.posed?.emotion === "happy" && face.posed.posed;
+  if ((faceUp || face.officeSmile || posedSmile) && text.v < -0.2) {
     return {
       type: "masked_smile",
       title: "업무용 미소 감지",
@@ -636,6 +761,7 @@ function fuse(face, text, mismatch) {
   let wText = 0.5;
   if (mismatch?.type === "masked_smile") wText = 0.75;
   if (mismatch?.type === "fake_fine") wText = 0.25;
+  if (face.posed?.posed && mismatch?.type !== "fake_fine") wText = Math.max(wText, 0.75); // 꾸민 표정이면 말 쪽을 더 믿는다
   return { v: wText * text.v + (1 - wText) * face.v, a: wText * text.a + (1 - wText) * face.a };
 }
 
@@ -739,6 +865,7 @@ function describeFace(face, mismatchHint) {
     Object.entries(face.probs).map(([k, v]) => `${k} ${v}%`).join(", ")
   } | 쾌-불쾌 ${face.v.toFixed(2)}, 각성 ${face.a.toFixed(2)}\n[미소 상태] ${smileNote}` +
     (face.officeSmile ? " | 8초 이상 같은 미소로 고정됨" : "") +
+    (face.posed ? `\n[표정 진정성] ${face.posed.label} 표정 ${Math.round(face.posed.score * 100)}점 → ${face.posed.posed ? "꾸민 표정 가능성 (" + face.posed.checks.filter((c) => !c.ok).map((c) => c.label + " 안 됨").join(", ") + ")" : "자연스러운 표정"}` : "") +
     `\n[표정 변화] ${trend}` +
     `\n[시스템 1차 판정] ${mismatchHint || "뚜렷한 불일치 신호 없음 (말의 감정은 네가 다시 판단해서, 표정과 반대 방향이면 해당 톤 규칙을 따를 것)"}`;
 }
@@ -1195,4 +1322,4 @@ function stopRelease() {
 }
 
 // 테스트/디버깅용 (콘솔에서 확인 가능)
-window.__odm = { state, faceFeatures, detectMismatch, lexiconScore, zoneOf, detectOfficeSmile, setPreset };
+window.__odm = { state, faceFeatures, judgeEpisode, detectMismatch, lexiconScore, zoneOf, detectOfficeSmile, setPreset };
