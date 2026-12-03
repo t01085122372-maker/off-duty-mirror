@@ -243,3 +243,5 @@ h3 { font-size: .9rem; }
 .head-right { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .msg.nudge .bubble { border-style: dashed; border-color: var(--accent); }
 .tag.nudge { color: var(--accent); }
+.chip.eye-debug { font-variant-numeric: tabular-nums; }
+.chip.eye-debug.closed { color: var(--accent-2); border-color: #2f5458; }

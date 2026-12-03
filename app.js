@@ -114,9 +114,11 @@ export function faceFeatures(b, geo = null) {
   const noseSneer = pair("noseSneer");
   const mouthStretch = pair("mouthStretch");
   const eyeBlink = pair("eyeBlink");
-  const eyesClosed = eyeBlink > 0.5; // 눈을 감으면 눈가·눈썹 블렌드셰이프가 같이 올라가 화남으로 오인되므로 따로 판별
-  // 눈이 반쯤 감길수록(졸림·아래를 봄) browDown·eyeSquint 블렌드셰이프를 덜 믿는다 (눈 감김 0.2→0.5에서 100%→0%)
-  const lidTrust = 1 - clamp((eyeBlink - 0.2) / 0.3);
+  // 눈을 감으면 눈가·눈썹 블렌드셰이프가 같이 올라가 화남으로 오인되므로 따로 판별.
+  // 카메라에서는 보정 전 eyeBlink + 랜드마크 눈 열림(EAR)으로 판단한 값(geo.eyesClosed)을 쓴다
+  const eyesClosed = geo && geo.eyesClosed !== undefined ? geo.eyesClosed : eyeBlink > 0.5;
+  // 눈이 반쯤 감길수록(졸림·아래를 봄) browDown·eyeSquint 블렌드셰이프를 덜 믿는다
+  const lidTrust = 1 - (geo && geo.lidHalf !== undefined ? geo.lidHalf : clamp((eyeBlink - 0.2) / 0.3));
   const asym = (k) => {
     const L = g(k + "Left"), R = g(k + "Right");
     return L + R > 0.15 ? Math.abs(L - R) / (L + R) : 0;
@@ -273,8 +275,15 @@ function loop() {
         const rawB = blendMap(res.faceBlendshapes[0].categories);
         const g = faceGeometry(lm);
         if (state.calibrating) collectCalibration(rawB, now, g);
-        else autoGeomBase(g);
-        processBlend(applyBaseline(rawB), now, geoDelta(g));
+        const rawBlink = ((rawB.eyeBlinkLeft || 0) + (rawB.eyeBlinkRight || 0)) / 2;
+        if (!state.calibrating) autoGeomBase(g, rawBlink);
+        // 눈 감음 판정은 기준 보정 '전' 원래 값(eyeBlink)과 랜드마크 눈 열림(EAR) 두 가지로 본다
+        const baseEar = state.geomBase?.ear || 0.28;
+        const earRatio = g.ear / baseEar;
+        const closed = rawBlink > 0.45 || earRatio < 0.55 || g.ear < 0.12;
+        const half = clamp(Math.max((rawBlink - 0.2) / 0.3, (0.85 - earRatio) / 0.3)); // 반쯤 감김 정도 0~1
+        state.eyeDebug = { blink: rawBlink, ear: g.ear, earRatio, closed };
+        processBlend(applyBaseline(rawB), now, { ...(geoDelta(g) || { browLower: 0, browKnit: 0 }), eyesClosed: closed, lidHalf: half });
         if (!state.calibrating && !state.eyesClosed) setFaceStatus("얼굴 인식 중", true);
       }
     } else if (!state.sim) {
@@ -294,15 +303,18 @@ function faceGeometry(lm) {
   const mid = (a, b) => ({ x: (P(lm, a).x + P(lm, b).x) / 2, y: (P(lm, a).y + P(lm, b).y) / 2 });
   const browEye = (dist(P(lm, 105), mid(33, 133)) + dist(P(lm, 334), mid(362, 263))) / 2 / iod;
   const innerBrow = dist(P(lm, 55), P(lm, 285)) / iod;          // 양 눈썹 안쪽 끝 (미간)
-  return { browEye, innerBrow };
+  // 눈 열림 정도 EAR(Eye Aspect Ratio) = 눈꺼풀 위아래 거리 / 눈 가로 길이 (뜨면 약 0.25~0.35, 감으면 0.1 이하)
+  const ear1 = (dist(P(lm, 159), P(lm, 145)) + dist(P(lm, 158), P(lm, 153))) / 2 / (dist(P(lm, 33), P(lm, 133)) || 1);
+  const ear2 = (dist(P(lm, 386), P(lm, 374)) + dist(P(lm, 385), P(lm, 380))) / 2 / (dist(P(lm, 362), P(lm, 263)) || 1);
+  return { browEye, innerBrow, ear: (ear1 + ear2) / 2 };
 }
 // 기준 얼굴: '무표정 기준 잡기'를 하면 그 값을, 안 하면 얼굴이 처음 잡힌 1.5초 평균을 자동으로 쓴다
-function autoGeomBase(g) {
-  if (state.geomBase) return;
+function autoGeomBase(g, rawBlink = 0) {
+  if (state.geomBase || rawBlink > 0.35 || g.ear < 0.15) return; // 눈 감은 프레임은 기준에서 제외
   const buf = (state.geomBuf ||= []);
   buf.push(g);
   if (buf.length >= 45) {
-    state.geomBase = { browEye: mean(buf.map((x) => x.browEye)), innerBrow: mean(buf.map((x) => x.innerBrow)), auto: true };
+    state.geomBase = { browEye: mean(buf.map((x) => x.browEye)), innerBrow: mean(buf.map((x) => x.innerBrow)), ear: mean(buf.map((x) => x.ear)), auto: true };
     state.geomBuf = [];
   }
 }
@@ -445,7 +457,7 @@ function collectCalibration(rawB, now, g) {
     }
     for (const k in c.samples[0]) base[k] = mean(c.samples.map((s) => s[k] || 0));
     state.baseline = base;
-    state.geomBase = { browEye: mean(c.geo.map((x) => x.browEye)), innerBrow: mean(c.geo.map((x) => x.innerBrow)), auto: false };
+    state.geomBase = { browEye: mean(c.geo.map((x) => x.browEye)), innerBrow: mean(c.geo.map((x) => x.innerBrow)), ear: mean(c.geo.map((x) => x.ear)), auto: false };
     state.calibrating = null;
     state.recent = [];
     $("calibBtn").textContent = "기준 다시 잡기";
@@ -467,7 +479,16 @@ barsEl.innerHTML = EMOTIONS.map(
 ).join("");
 
 // 표정 진정성 카드: 지금(또는 방금) 표정이 자연스러운지 4가지 기준으로 보여 준다
+function renderEyeDebug() {
+  const d = state.eyeDebug;
+  const el = $("eyeDebug");
+  if (!d || !el) return;
+  el.textContent = `눈 감김 ${d.blink.toFixed(2)} · 눈 열림 ${Math.round(d.earRatio * 100)}% → ${d.closed ? "눈 감음 (판정 멈춤)" : "눈 뜸"}`;
+  el.classList.toggle("closed", d.closed);
+}
+
 function renderGauge() {
+  renderEyeDebug();
   const v = recentVerdict();
   const el = $("authCard");
   if (!v) {
