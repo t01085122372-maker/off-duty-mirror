@@ -230,3 +230,11 @@ h3 { font-size: .9rem; }
 .auth-checks li.no { color: var(--neg); }
 @media (max-width: 680px) { .auth-checks { grid-template-columns: 1fr; } }
 .tag.weight { color: var(--accent); cursor: help; }
+
+/* 위기 안내 */
+.crisis { border-radius: 12px; padding: 12px 14px; margin-bottom: 8px; background: #3b1f26; border: 1px solid #a2475a; color: #ffd9df; display: grid; gap: 4px; }
+.crisis b { font-size: .95rem; }
+.crisis p { margin: 0; font-size: .85rem; }
+.crisis a { color: #fff; font-weight: 700; }
+.crisis .btn { justify-self: start; margin-top: 4px; }
+.msg.crisis-msg .bubble { border-color: #a2475a; background: #2c1d22; }

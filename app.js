@@ -818,7 +818,7 @@ function renderCongruence(m, face, text) {
   } else {
     cls = "good"; title = "얼굴과 말이 같은 이야기를 해요"; desc = "표정과 말의 감정 방향이 같아요. 말한 감정을 그대로 받아 줄게요.";
   }
-  state.tone = m ? m.tone : "공감형";
+  state.tone = !$("crisis").classList.contains("hidden") ? "안전 우선" : m ? m.tone : "공감형";
   el.className = "congruence " + cls;
   $("congTitle").textContent = title;
   $("congDesc").textContent = desc;
@@ -842,6 +842,7 @@ const SYSTEM_PROMPT = `너는 "퇴근 거울"이라는 감정 정리 도우미�
  "text_intensity": 0.0~1.0 (말의 감정 세기: 욕설·강조·느낌표·직접적인 감정 표현이면 높게, 담담하면 낮게),
  "text_clarity": 0.0~1.0 (감정이 얼마나 분명히 드러났는지: "화나", "너무 힘들어"처럼 분명하면 높게, "그냥 뭐", "괜찮아요"처럼 얼버무리면 낮게),
  "reading": "표정과 말에서 읽은 것을 한 문장으로. 예: 표정은 ○○, 말에는 ○○, 그래서 실제로는 ○○에 가까워 보임",
+ "crisis": 자살·자해 위험 표현이 있으면 true, 아니면 false,
  "reply": "사용자에게 할 답장 (한국어, 3~4문장)",
  "music": { "title": "지금 감정에 맞는 플레이리스트 주제 (짧게)", "query": "유튜브 검색어" },
  "tip": "지금 바로 할 수 있는 1분짜리 휴식 행동 한 가지"
@@ -858,7 +859,7 @@ const SYSTEM_PROMPT = `너는 "퇴근 거울"이라는 감정 정리 도우미�
 - 괜찮은 척(말 긍정 + 표정 부정): 말을 부정하지 말고, 표정에서 본 것을 조심스럽게 전하며 한 번 더 물어보는 확인형 톤.
 - 일치: 말한 감정을 그대로 받아 주는 공감형 톤.
 - [표정 변화]가 좋아지는 쪽이면 그 변화도 한마디 짚어 줘 (정서 피드백).
-- 자해·자살 위험이 보이면 공감한 뒤 정신건강 위기상담전화 109 같은 전문 도움을 안내해.
+- 위기 대응(가장 우선): 자살·자해 생각, "사라지고 싶다", "다 끝내고 싶다"처럼 생명과 관련된 위험이 조금이라도 보이면 "crisis": true 로 표시하고, 표정 분석·추천·질문 순서는 무시해. 대신 ① 털어놓아 준 것에 고마움 ② 그 마음을 가볍게 여기지 않는다는 공감 ③ 자살예방상담전화 109(24시간), 위급하면 119·112 안내 ④ 지금 안전한지 묻는 질문, 이 순서로 짧게 답해. 방법·수단에 대한 이야기는 절대 하지 말고, 설득하거나 훈계하지 마.
 - 표정 수치는 추정치라서 단정하지 말고 "~해 보여요", "~처럼 느껴져요"로 말해. 카메라가 꺼져 있으면 표정 이야기는 하지 마.`;
 
 async function callGemini(contents, system, json = true) {
@@ -918,10 +919,10 @@ function describeFace(face, mismatchHint) {
  * ------------------------------------------------------------------ */
 // 감정 사전: 감정노동 상황에서 자주 나오는 표현을 감정별로 묶음 (데모 모드와 1차 판정에 사용)
 const EMO_LEX = [
-  { emo: "분노", v: -0.8, a: 0.7, words: ["화나", "화났", "열받", "짜증", "빡치", "소리 지", "소리를", "고함", "욕을", "욕하", "진상", "따지", "막말", "반말", "빡쳐", "개빡", "씨발", "시발", "ㅅㅂ", "ㅆㅂ", "미치겠", "돌겠", "어이없"] },
-  { emo: "억울함", v: -0.7, a: 0.4, words: ["억울", "내 잘못", "왜 나", "서럽", "서러", "혼났", "혼나", "탓을"] },
-  { emo: "지침", v: -0.6, a: -0.6, words: ["지쳤", "지친", "지침", "피곤", "힘들", "힘드", "녹초", "기운", "죽겠", "졸려", "무기력", "방전", "안 괜찮", "괜찮지 않"] },
-  { emo: "슬픔", v: -0.7, a: -0.4, words: ["슬프", "슬펐", "우울", "울었", "울고", "눈물", "외롭", "서운", "속상"] },
+  { emo: "분노", v: -0.8, a: 0.7, words: ["화나", "화났", "열받", "짜증", "빡치", "소리 지", "소리를", "고함", "욕을", "욕하", "진상", "따지", "막말", "반말", "소리쳤", "윽박", "항의", "클레임", "컴플레인", "갑질", "빡쳐", "개빡", "씨발", "시발", "ㅅㅂ", "ㅆㅂ", "미치겠", "돌겠", "어이없"] },
+  { emo: "억울함", v: -0.7, a: 0.4, words: ["억울", "내 잘못", "왜 나", "서럽", "서러", "혼났", "혼나", "혼내", "혼냈", "혼날", "깨졌", "갈궈", "갈구", "갈궜", "탓을", "탓해", "탓했", "무시당", "무시하", "무시했", "모욕", "망신", "꾸중", "야단"] },
+  { emo: "지침", v: -0.6, a: -0.6, words: ["지쳤", "지친", "지침", "피곤", "힘들", "힘드", "녹초", "기운", "죽겠", "졸려", "무기력", "방전", "안 괜찮", "괜찮지 않", "버거", "벅차", "지긋지긋", "지겨"] },
+  { emo: "슬픔", v: -0.7, a: -0.4, words: ["슬프", "슬펐", "우울", "울었", "울고", "눈물", "외롭", "서운", "속상", "허무", "공허", "비참", "괴로", "괴롭"] },
   { emo: "불안", v: -0.6, a: 0.6, words: ["불안", "걱정", "무섭", "긴장", "숨이 막", "숨막", "출근하기 싫", "내일 또", "떨려"] },
   { emo: "체념", v: -0.4, a: -0.3, words: ["늘 있는", "원래 그", "그러려니", "어쩔 수", "다들 그", "뭐 어때", "익숙", "그냥 그렇", "참았", "참아야"] },
   { emo: "안도", v: 0.5, a: -0.3, words: ["괜찮", "다행", "편안", "끝났", "퇴근했", "쉬고"] },
@@ -929,13 +930,14 @@ const EMO_LEX = [
 ];
 export function lexiconScore(text) {
   const t = text.replace(/\s+/g, " ");
+  const tn = t.replace(/ /g, ""); // 띄어쓰기 없이 쓴 표현도 잡기 위해 공백을 뺀 문장도 함께 본다
   const hits = [];
   for (const g of EMO_LEX) {
     for (const w of g.words) {
-      if (!t.includes(w)) continue;
+      if (!t.includes(w) && !tn.includes(w.replace(/ /g, ""))) continue;
       // "괜찮" 은 "안 괜찮", "괜찮지 않" 안에 들어 있으면 긍정으로 세지 않음
       if (w === "괜찮" && /안 ?괜찮|괜찮지 ?않/.test(t)) continue;
-      hits.push({ ...g, word: w, at: t.indexOf(w) });
+      hits.push({ ...g, word: w, at: Math.max(t.indexOf(w), 0) });
     }
   }
   if (!hits.length) return { v: 0, a: 0, emotion: "담담함", emotions: [], hits: [], cues: textCues(text) };
@@ -951,6 +953,36 @@ export function lexiconScore(text) {
   const v = clamp((hits.reduce((n, h) => n + h.v * w(h), 0) / sw) * strength * (0.75 + 0.35 * cues.intensity), -1, 1);
   const a = clamp(mean(hits.map((h) => h.a)) * strength, -1, 1);
   return { v, a, emotion: emotions[0], emotions, hits, negShare, cues };
+}
+
+/* 위기 표현 감지 ------------------------------------------------------
+ * 자살·자해를 떠올리는 표현이 나오면 표정·감정 분석과 상관없이 일반 대화를 멈추고 안전 응답으로 전환한다.
+ * "배고파 죽겠다"처럼 관용적으로 쓰는 '죽겠다'는 위기 표현으로 보지 않는다.
+ * ------------------------------------------------------------------ */
+const CRISIS_PATTERNS = [
+  /죽고\s*싶/, /죽어\s*버리/, /죽을\s*래/, /죽어야\s*(겠|할|하나)/, /자살/, /자해/, /극단\s*적\s*(인\s*)?선택/,
+  /사라지고\s*싶/, /없어지고\s*싶/, /살기\s*싫/, /살고\s*싶지\s*않/, /그만\s*살/, /살\s*이유가?\s*없/, /사는\s*게\s*의미\s*없/,
+  /끝내\s*(고\s*싶|버리|야겠)/, /뛰어\s*내리/, /목\s*(을\s*)?매/, /손목\s*(을\s*)?(긋|그)/, /유서/, /태어나지\s*말/, /세상에\s*없었으면/,
+];
+export function detectCrisis(text) {
+  return CRISIS_PATTERNS.some((re) => re.test(text));
+}
+const CRISIS_REPLY =
+  "그 말을 꺼내 주셔서 고마워요. 죽고 싶다는 생각이 들 만큼 힘든 마음, 가볍게 넘기지 않을게요. " +
+  "저는 상담사가 아니라서 이 마음을 다 받아 드리기 어렵지만, 지금 이 마음은 혼자 견디지 않아도 돼요. " +
+  "자살예방상담전화 109에 전화하면 24시간 언제든 이야기를 들어 줄 사람이 있어요. " +
+  "지금 바로 위험하다고 느껴지면 119나 112에 연락해 주세요. 혹시 지금 안전한 곳에 있나요?";
+
+function showCrisis(on) {
+  $("crisis").classList.toggle("hidden", !on);
+  if (!on) return;
+  state.tone = "안전 우선";
+  $("toneTag").textContent = "대화 톤: 안전 우선";
+  $("rec").innerHTML = `
+    <p class="zone-title">🤝 지금은 전문 도움이 먼저예요</p>
+    <div class="rec-item"><h4>📞 자살예방상담전화 109</h4><p>24시간, 무료로 이야기를 들어 줘요. <a href="tel:109">전화 걸기</a></p></div>
+    <div class="rec-item"><h4>🚨 지금 위험하다면</h4><p>119 또는 112에 바로 연락하세요. <a href="tel:119">119</a> · <a href="tel:112">112</a></p></div>
+    <div class="rec-item"><h4>🫂 곁에 있는 사람</h4><p>믿을 수 있는 사람에게 "오늘 많이 힘들어"라고 한 줄만 보내 보세요.</p></div>`;
 }
 
 // 사용자 문장에서 감정 단어가 들어 있는 짧은 구절을 뽑아 인용 (예: "소리 지르는 고객 세 명")
@@ -1119,6 +1151,20 @@ async function onSend(e) {
   const typing = addMsg("bot typing", "표정과 말을 함께 읽는 중…");
 
   try {
+    // 0) 위기 표현이면 표정·감정 분석보다 안전 응답이 먼저 (데모/Gemini 모두)
+    if (detectCrisis(text)) {
+      showCrisis(true);
+      userDiv.insertAdjacentHTML("beforeend", `<div class="meta"><span class="tag mis">위기 표현 감지 · 안전 응답으로 전환</span></div>`);
+      typing.remove();
+      addMsg("bot crisis-msg", CRISIS_REPLY);
+      state.messages.push({ role: "user", text, face, analysis: { v: -1, a: 0, emotion: "위기", cues: textCues(text) }, mismatch: null, crisis: true }, { role: "bot", text: CRISIS_REPLY });
+      state.history.push({ role: "user", parts: [{ text: `[위기 표현 감지됨] ${text}` }] }, { role: "model", parts: [{ text: JSON.stringify({ reply: CRISIS_REPLY, crisis: true }) }] });
+      state.lastText = { v: -1, a: 0 };
+      timelineChart.data.datasets[2].data.push({ x: t, y: -1 });
+      timelineChart.update();
+      logEvent("crisis", "위기 표현 감지");
+      return;
+    }
     let analysis, reply, reading, ai = null;
     // 사전 기반 1차 분석으로 불일치를 먼저 짐작해 Gemini에 알려 준다 (최종 판정은 Gemini 분석 후 다시)
     const lex = lexiconScore(text);
@@ -1148,6 +1194,7 @@ async function onSend(e) {
       };
       reply = ai.reply;
       reading = ai.reading || "";
+      if (ai.crisis === true) showCrisis(true);
       if (ai.hidden_emotion && ai.hidden_emotion !== ai.text_emotion) reading += ` (숨은 감정: ${ai.hidden_emotion})`;
     } else {
       analysis = lex;
@@ -1301,6 +1348,7 @@ $("chatInput").addEventListener("keydown", (e) => {
   }
 });
 $("diaryBtn").addEventListener("click", writeDiary);
+$("crisisClose").addEventListener("click", () => $("crisis").classList.add("hidden"));
 $("releaseBtn").addEventListener("click", () => (release.timer ? stopRelease() : startRelease()));
 
 setupRussellCanvas();

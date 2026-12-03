@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=20261203-7" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.6.1/dist/chart.umd.min.js"></script>
 </head>
 <body>
@@ -77,6 +77,11 @@
       <div class="card-head">
         <h2>② 오늘의 이야기</h2>
         <span class="tag tone" id="toneTag">대화 톤: 공감형</span>
+      </div>
+      <div id="crisis" class="crisis hidden" role="alert">
+        <b>혼자 견디지 않아도 돼요.</b>
+        <p>자살예방상담전화 <a href="tel:109">☎ 109</a> (24시간 · 무료) · 지금 위험하다면 <a href="tel:119">119</a> / <a href="tel:112">112</a></p>
+        <button type="button" class="btn small" id="crisisClose">안내 닫기</button>
       </div>
       <div id="congruence" class="congruence idle" role="status">
         <div class="mirror-pair"><span id="cFace">🙂</span><small>얼굴</small></div>
@@ -150,9 +155,9 @@
   </main>
 
   <footer class="foot">
-    <p>감성컴퓨팅 기말 프로젝트 · MediaPipe Face Landmarker + Gemini API + Chart.js · 얼굴 영상과 랜드마크는 이 브라우저의 메모리에서만 처리되고, Gemini에는 텍스트와 감정 수치(예: "행복 62%")만 전달됩니다. 새로고침하면 모든 기록이 사라집니다. 이 앱은 전문 심리 상담을 대체하지 않습니다. 힘든 마음이 계속되면 정신건강 위기상담전화 109(24시간)에 연락하세요.</p>
+    <p>감성컴퓨팅 기말 프로젝트 · MediaPipe Face Landmarker + Gemini API + Chart.js · 얼굴 영상과 랜드마크는 이 브라우저의 메모리에서만 처리되고, Gemini에는 텍스트와 감정 수치(예: "행복 62%")만 전달됩니다. 새로고침하면 모든 기록이 사라집니다. (버전 2026-12-03 #7) 이 앱은 전문 심리 상담을 대체하지 않습니다. 힘든 마음이 계속되면 정신건강 위기상담전화 109(24시간)에 연락하세요.</p>
   </footer>
 
-  <script type="module" src="app.js"></script>
+  <script type="module" src="app.js?v=20261203-7"></script>
 </body>
 </html>
