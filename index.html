@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>퇴근 거울 · Off-Duty Mirror</title>
+  <meta name="description" content="표정과 말을 함께 읽어 '업무용 미소' 뒤의 감정을 알아차리는 퇴근 후 10분 감정 정리 웹앱" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.6.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">🪞</span>
+      <div>
+        <h1>퇴근 거울 <small>Off-Duty Mirror</small></h1>
+        <p class="tagline">이제 퇴근했으니, 그 미소는 내려놔도 돼요.</p>
+      </div>
+    </div>
+    <details class="settings" id="settings">
+      <summary>⚙️ Gemini 설정 <span id="modeBadge" class="badge demo">데모 모드</span></summary>
+      <div class="settings-body">
+        <label for="apiKey">Gemini API 키 (Google AI Studio에서 발급)</label>
+        <input id="apiKey" type="password" autocomplete="off" placeholder="AIza… 로 시작하는 키" />
+        <label for="model">모델</label>
+        <select id="model">
+          <option value="gemini-flash-latest">gemini-flash-latest (최신 Flash 자동)</option>
+          <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+          <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (경량)</option>
+        </select>
+        <label class="check"><input id="rememberKey" type="checkbox" /> 이 탭을 닫을 때까지만 키 기억 (sessionStorage)</label>
+        <button id="saveKey" class="btn">적용</button>
+        <p class="hint">키는 코드나 서버에 저장되지 않고, 이 브라우저에서 Google API로만 직접 전송됩니다. 키가 없으면 간단한 규칙 기반 <b>데모 모드</b>로 동작합니다.</p>
+      </div>
+    </details>
+  </header>
+
+  <main class="grid">
+    <!-- 1. 실시간 표정 인식 -->
+    <section class="card cam-card">
+      <div class="card-head">
+        <h2>① 실시간 표정 인식</h2>
+        <span class="privacy">🔒 영상은 저장·전송되지 않아요</span>
+      </div>
+      <div class="stage" id="stage">
+        <video id="video" playsinline muted></video>
+        <canvas id="overlay"></canvas>
+        <div class="stage-msg" id="stageMsg">
+          <p>카메라를 켜면 얼굴 랜드마크(478점)를 브라우저 안에서 분석합니다.</p>
+          <button id="camBtn" class="btn primary">📷 카메라 켜기</button>
+        </div>
+      </div>
+      <div class="cam-tools">
+        <span id="faceStatus" class="chip">대기 중</span>
+        <span id="smileFlag" class="chip warn hidden" title="입꼬리는 올라가 있지만 눈가 움직임이 적고 오래 고정된 미소">🙂 고정된 업무용 미소 감지</span>
+        <button id="calibBtn" class="btn small" disabled>무표정 기준 잡기 (3초)</button>
+        <label class="check small"><input id="meshToggle" type="checkbox" checked /> 랜드마크 표시</label>
+      </div>
+      <div class="emo-bars" id="emoBars"></div>
+    </section>
+
+    <!-- 2. 공감 채팅 -->
+    <section class="card chat-card">
+      <div class="card-head">
+        <h2>② 오늘의 이야기</h2>
+        <button id="diaryBtn" class="btn small" disabled>📝 퇴근 일기 쓰기</button>
+      </div>
+      <div id="mismatch" class="mismatch hidden" role="status"></div>
+      <div class="messages" id="messages" aria-live="polite">
+        <div class="msg bot">
+          <div class="bubble">오늘 하루 고생 많으셨어요. 카메라를 켜고, 오늘 있었던 일을 편하게 적어 주세요. 표정과 말을 함께 보고 이야기 나눌게요.</div>
+        </div>
+      </div>
+      <form id="chatForm" class="chat-form">
+        <textarea id="chatInput" rows="2" placeholder="예: 오늘 고객한테 계속 혼났는데 뭐 다들 그렇죠" required></textarea>
+        <button class="btn primary" id="sendBtn" type="submit">보내기</button>
+      </form>
+    </section>
+
+    <!-- 3. 러셀 원형 모델 -->
+    <section class="card russell-card">
+      <div class="card-head">
+        <h2>③ 감정 좌표 (러셀 원형 모델)</h2>
+      </div>
+      <canvas id="russell" width="320" height="320" aria-label="쾌-불쾌, 각성-이완 축 위의 현재 감정 위치"></canvas>
+      <ul class="legend">
+        <li><span class="dot face"></span>지금 표정</li>
+        <li><span class="dot text"></span>최근 말(텍스트)</li>
+        <li><span class="dot before"></span>대화 시작 전 표정</li>
+      </ul>
+      <p class="readout" id="vaReadout">쾌-불쾌 0.00 · 각성 0.00</p>
+    </section>
+
+    <!-- 4. 추천 -->
+    <section class="card rec-card">
+      <div class="card-head"><h2>④ 지금 마음에 맞는 추천</h2></div>
+      <div id="rec" class="rec">
+        <p class="muted">대화를 나누면 지금 감정 상태에 맞춰 음악과 짧은 휴식 방법을 추천해 드려요.</p>
+      </div>
+    </section>
+
+    <!-- 5. 시계열 -->
+    <section class="card timeline-card">
+      <div class="card-head">
+        <h2>⑤ 감정 변화 그래프</h2>
+        <span class="muted small">1초 간격 · 점은 메시지를 보낸 순간의 말 감정</span>
+      </div>
+      <div class="chart-box"><canvas id="timeline"></canvas></div>
+    </section>
+
+    <!-- 6. 밸런스 + 전후 비교 -->
+    <section class="card balance-card">
+      <div class="card-head"><h2>⑥ 감정 밸런스</h2></div>
+      <div class="chart-box short"><canvas id="balance"></canvas></div>
+      <div class="loop" id="loop">
+        <h3>대화 전 → 지금</h3>
+        <p class="muted small">첫 메시지 전 20초와 최근 20초의 표정 평균을 비교해요.</p>
+        <div class="loop-row"><span id="beforeZone" class="zone">-</span><span class="arrow">→</span><span id="nowZone" class="zone">-</span></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p>감성컴퓨팅 기말 프로젝트 · MediaPipe Face Landmarker + Gemini API + Chart.js · 얼굴 영상과 랜드마크는 이 브라우저의 메모리에서만 처리되고, Gemini에는 텍스트와 감정 수치(예: "행복 62%")만 전달됩니다. 새로고침하면 모든 기록이 사라집니다.</p>
+  </footer>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
