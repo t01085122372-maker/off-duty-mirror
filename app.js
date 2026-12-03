@@ -129,8 +129,10 @@ export function faceFeatures(b, geo = null) {
   const browLower = geo ? geo.browLower : 0;
   const browKnit = geo ? geo.browKnit : 0;
   // 놀람용 기하 특징: 눈 열림(EAR)이 기준보다 커진 정도, 눈썹이 올라간 정도, 최근 0.3초 사이 급격한 눈 커짐
-  const eyeWiden = geo?.eyeWiden || 0;
+  const eyeWidenRaw = geo?.eyeWiden || 0;
   const browRaise = geo?.browRaise || 0;
+  const browUpAny = browRaise > 0.2 || pair("browOuterUp") > 0.15 || g("browInnerUp") > 0.2;
+  const eyeWiden = eyeWidenRaw * (browUpAny ? 1 : 0.3);
   const suddenWiden = geo?.suddenWiden || 0;
 
   // 기본 감정 점수 (AU 조합 근사)
@@ -147,8 +149,10 @@ export function faceFeatures(b, geo = null) {
     ), // AU4 + AU7 + AU9 + AU24
     // 놀람: 블렌드셰이프 eyeWide는 실제로 눈을 크게 떠도 작게 나오는 편이라
     // 랜드마크로 잰 눈 커짐·눈썹 올림과 '갑자기' 커진 정도를 함께 본다
+    // 눈 커짐 단독으로는 놀람이 되지 않게: 눈썹 올림(블렌드셰이프 또는 랜드마크)이 함께 있어야 전부 반영
+    // 마지막에 0.1을 빼서 작은 흔들림은 0으로 (데드존)
     surprise: clamp(
-      jawOpen * 0.6 + eyeWide * 0.7 + browOuterUp * 0.5 + eyeWiden * 0.7 + browRaise * 0.5 + suddenWiden * 0.4 - browDown * 0.3 - smile * 0.2
+      jawOpen * 0.6 + eyeWide * 0.6 + browOuterUp * 0.5 + eyeWiden * 0.6 + browRaise * 0.5 + suddenWiden * 0.2 - browDown * 0.3 - smile * 0.2 - 0.1
     ), // AU1+2 + AU5 + AU26
     fear: clamp(browInnerUp * 0.5 + eyeWide * 0.5 + mouthStretch * 0.6 - smile * 0.5 - jawOpen * 0.3), // AU1 + AU5 + AU20
   };
@@ -286,16 +290,24 @@ function loop() {
         if (state.calibrating) collectCalibration(rawB, now, g);
         const rawBlink = ((rawB.eyeBlinkLeft || 0) + (rawB.eyeBlinkRight || 0)) / 2;
         if (!state.calibrating) autoGeomBase(g, rawBlink);
-        // 눈 감음 판정은 기준 보정 '전' 원래 값(eyeBlink)과 랜드마크 눈 열림(EAR) 두 가지로 본다
-        const baseEar = state.geomBase?.ear || 0.28;
+        // 눈 감음 판정 (실제 얼굴에서는 값이 흔들리므로 엄격하게):
+        //  - 기준 EAR = 최근 5초 동안 눈 뜬 프레임 EAR의 '이동 중앙값' (사람·조명·자세에 따라 자동 보정)
+        //  - 감김 후보 = (보정 전 eyeBlink > 0.55 그리고 눈 열림 < 75%) 또는 눈 열림 < 40%
+        //  - 후보가 0.25초 이상 이어질 때만 '눈 감음'으로 판정 보류, 그보다 짧은 깜빡임·흔들림은 그 프레임만 건너뜀
+        //  - 눈을 뜬 상태가 0.15초 이어져야 보류 해제 (경계에서 깜빡거리지 않게)
+        const baseEar = updateBaseEar(g.ear, rawBlink);
         const earRatio = g.ear / baseEar;
-        const closed = rawBlink > 0.45 || earRatio < 0.55 || g.ear < 0.12;
-        const half = clamp(Math.max((rawBlink - 0.2) / 0.3, (0.85 - earRatio) / 0.3)); // 반쯤 감김 정도 0~1
+        const candidate = (rawBlink > 0.55 && earRatio < 0.75) || earRatio < 0.4;
+        const E = (state.eyeSM ||= { closedSince: null, openSince: null, closed: false });
+        if (candidate) { E.closedSince ??= now; E.openSince = null; if (now - E.closedSince >= 250) E.closed = true; }
+        else { E.openSince ??= now; E.closedSince = null; if (now - E.openSince >= 150) E.closed = false; }
+        const closed = E.closed;
+        const half = clamp(Math.max((rawBlink - 0.3) / 0.3, (0.8 - earRatio) / 0.4)); // 반쯤 감김 정도 0~1 (눈가 값 신뢰도에만 사용)
         const pose = headPose(res.facialTransformationMatrixes?.[0]?.data);
-        state.eyeDebug = { blink: rawBlink, ear: g.ear, earRatio, closed, pose };
-        // 판정 보류 조건: 눈을 감았거나 감는 중(반쯤 감김 0.35 이상), 고개를 크게 젖히거나 돌림
+        state.eyeDebug = { blink: rawBlink, ear: g.ear, baseEar, earRatio, closed, candidate, pose };
+        // 판정 보류 조건: 눈 감음(0.25초 이상), 고개를 크게 젖히거나 돌림
         let hold = null;
-        if (closed || half >= 0.35) hold = "eyes";
+        if (closed) hold = "eyes";
         else if (pose && (Math.abs(pose.pitch) > 25 || Math.abs(pose.yaw) > 30)) hold = "pose";
         const geoD = geoDelta(g) || { browLower: 0, browKnit: 0 };
         // 고개가 조금 기울어도(피치 12° 이상) 2D 눈썹 거리가 왜곡되므로 기하 특징은 덜 믿는다
@@ -303,7 +315,7 @@ function loop() {
         processBlend(applyBaseline(rawB), now, {
           browLower: geoD.browLower * poseTrust, browKnit: geoD.browKnit * poseTrust,
           ...surpriseGeo(g, earRatio, now, poseTrust),
-          eyesClosed: closed, lidHalf: half, hold,
+          eyesClosed: closed, lidHalf: half, hold, skip: candidate && !closed,
         });
         if (!state.calibrating && !state.holdReason) setFaceStatus("얼굴 인식 중", true);
       }
@@ -348,18 +360,36 @@ function geoDelta(g) {
   };
 }
 
+// 기준 EAR: 최근 5초 눈 뜬 프레임의 이동 중앙값
+function updateBaseEar(ear, rawBlink) {
+  const W = (state.earWin ||= []);
+  const prev = state.baseEar || state.geomBase?.ear || 0.28;
+  if (rawBlink < 0.3 && ear > prev * 0.7 && ear < prev * 1.3) {
+    W.push(ear);
+    if (W.length > 150) W.shift();
+  }
+  if (W.length >= 30) {
+    const sorted = [...W].sort((a, b) => a - b);
+    state.baseEar = sorted[Math.floor(sorted.length / 2)];
+  }
+  return state.baseEar || prev;
+}
+
 // 놀람용 기하 특징 계산
 const earHist = []; // 최근 0.5초 눈 열림 비율
 function surpriseGeo(g, earRatio, now, poseTrust) {
   const B = state.geomBase;
-  const eyeWiden = clamp((earRatio - 1.05) / 0.3) * poseTrust;              // 기준보다 35% 더 열리면 ≈ 1
-  const browRaise = B ? clamp(((g.browEye - B.browEye) / B.browEye) * 6) * poseTrust : 0; // 약 15% 올라가면 ≈ 0.9
+  // 눈썹 올림: 기준보다 4% 이하 변화는 흔들림으로 보고 무시, 약 19% 올라가면 ≈ 0.9
+  const browRaise = B ? clamp((((g.browEye - B.browEye) / B.browEye) - 0.04) * 6) * poseTrust : 0;
+  // 눈 커짐: 기준보다 15% 이하는 무시, 50% 더 열리면 ≈ 1
+  let eyeWiden = clamp((earRatio - 1.15) / 0.35) * poseTrust;
   earHist.push({ t: now, r: earRatio });
   while (earHist.length && now - earHist[0].t > 500) earHist.shift();
   const past = earHist.find((e) => now - e.t >= 250) || earHist[0];
   const jump = earRatio - past.r; // 0.25초 이상 전 대비 상승폭
-  if (jump > 0.2) state.suddenUntil = now + 1000; // 갑자기 커지면 1초 동안 가산점
-  const suddenWiden = now < (state.suddenUntil || 0) && eyeWiden > 0.1 ? 1 : 0;
+  if (jump > 0.3) state.suddenUntil = now + 800; // 갑자기 크게 커지면 0.8초 동안 가산점
+  const browUp = browRaise > 0.2;
+  const suddenWiden = now < (state.suddenUntil || 0) && eyeWiden > 0.2 && browUp ? 1 : 0;
   return { eyeWiden, browRaise, suddenWiden };
 }
 
@@ -426,7 +456,8 @@ function setHold(reason, now) {
 // 카메라와 프리셋 시뮬레이션이 함께 쓰는 공통 처리
 function processBlend(b, now, geo = null) {
   const f = faceFeatures(b, geo);
-  const hold = geo?.hold || (f.eyesClosed ? "eyes" : null);
+  const hold = geo ? geo.hold || null : f.eyesClosed ? "eyes" : null;
+  if (geo?.skip && !hold) return; // 짧은 깜빡임·흔들림: 이 프레임만 건너뜀 (판정 보류 표시는 안 함)
   setHold(hold, now);
   if (hold) return;
   saveSnapshot(now);
@@ -580,7 +611,7 @@ function renderEyeDebug() {
   const el = $("eyeDebug");
   if (!d || !el) return;
   const pose = d.pose ? ` · 고개 ${Math.round(d.pose.pitch)}°/${Math.round(d.pose.yaw)}°` : "";
-  el.textContent = `눈 감김 ${d.blink.toFixed(2)} · 눈 열림 ${Math.round(d.earRatio * 100)}%${pose} → ${state.holdReason ? "판정 멈춤" : "판정 중"}`;
+  el.textContent = `눈 감김 ${d.blink.toFixed(2)} · 눈 열림 ${Math.round(d.earRatio * 100)}% (EAR ${d.ear.toFixed(3)}/기준 ${d.baseEar.toFixed(3)})${pose} → ${state.holdReason ? "판정 멈춤" : d.candidate ? "깜빡임 무시" : "판정 중"}`;
   el.classList.toggle("closed", !!state.holdReason);
 }
 
