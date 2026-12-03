@@ -43,7 +43,7 @@
 
 - **프론트엔드:** HTML5, CSS3, JavaScript (ES Modules, 빌드 도구 없음)
 - **얼굴 인식:** MediaPipe Tasks Vision `FaceLandmarker` 1.2.3 (Face Mesh 478 랜드마크 + 52 블렌드셰이프, WebAssembly·GPU 가속)
-- **대화·감정 분석:** Google Gemini API (`generateContent`, JSON 응답, 기본 모델 `gemini-flash-latest`)
+- **대화·감정 분석:** Google Gemini API (`generateContent`, JSON 응답, 기본 모델 `gemini-3.8-flash`, 설정에서 `gemini-flash-latest`·`gemini-3.5-flash-lite`로 변경 가능)
 - **시각화:** Chart.js 4.6.1, Canvas 2D (러셀 원형 모델)
 - **배포:** GitHub Pages
 - **AI 개발 도구:** Claude Code (Anthropic)

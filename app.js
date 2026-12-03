@@ -76,7 +76,7 @@ const state = {
   messages: [],            // { role, text, analysis }
   history: [],             // Gemini 대화 기록
   hasKey: false,           // 키 자체는 state에 두지 않음 (콘솔 디버그 객체로 노출되지 않게)
-  model: "gemini-flash-latest",
+  model: "gemini-3.8-flash",
   balance: { face: { pos: 0, neu: 0, neg: 0 }, text: { pos: 0, neu: 0, neg: 0 } },
 };
 
