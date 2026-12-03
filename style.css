@@ -77,8 +77,8 @@ h3 { font-size: .9rem; }
 .cam-card { grid-column: span 5; }
 .chat-card { grid-column: span 7; display: flex; flex-direction: column; }
 .russell-card { grid-column: span 4; }
-.rec-card { grid-column: span 3; }
-.balance-card { grid-column: span 5; }
+.rec-card { grid-column: span 4; }
+.balance-card { grid-column: span 4; }
 .timeline-card { grid-column: span 12; order: 10; }
 
 @media (max-width: 1080px) {
@@ -188,3 +188,30 @@ h3 { font-size: .9rem; }
 .arrow { color: var(--accent); font-weight: 700; }
 
 .foot { max-width: 1280px; margin: 0 auto; padding: 0 20px 28px; color: var(--muted); font-size: .75rem; }
+
+/* v2: 미소 진정성 게이지 · 얼굴↔말 거울 · 미소 내려놓기 */
+.sub { font-size: .82rem; margin: 14px 0 8px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.gauge-row { display: grid; grid-template-columns: 48px 1fr; gap: 8px; align-items: center; font-size: .78rem; color: var(--muted); margin-bottom: 6px; }
+#duchenne { margin: 4px 0 0; }
+
+.congruence { display: grid; grid-template-columns: 52px 1fr 52px; gap: 8px; align-items: center; border-radius: 12px; padding: 10px; margin-bottom: 8px; border: 1px solid var(--line); background: var(--bg-2); text-align: center; }
+.mirror-pair { display: grid; justify-items: center; font-size: 1.5rem; line-height: 1.1; }
+.mirror-pair small { font-size: .68rem; color: var(--muted); }
+.congruence b { font-size: .9rem; }
+.congruence p { margin: 2px 0 0; font-size: .8rem; color: var(--muted); }
+.congruence.good { background: #1d3329; border-color: #2f5a47; }
+.congruence.good b { color: var(--pos); }
+.congruence.bad { background: #3a3220; border-color: #6b5a2c; }
+.congruence.bad b { color: var(--warn); }
+.congruence.bad p { color: #ffe2a6; }
+.tag.tone { font-size: .75rem; color: var(--accent-2); }
+
+.tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.release { display: grid; justify-items: center; gap: 8px; margin-top: 14px; text-align: center; }
+.release p { margin: 0; font-size: .85rem; }
+.release-circle {
+  width: 70px; height: 70px; border-radius: 50%; background: radial-gradient(circle, #f2a65aaa, #f2a65a22);
+  transform: scale(1); transition: transform 3s ease-in-out;
+}
+.release-circle.soft { transform: scale(.75); }
+.release-circle.out { transform: scale(.5); transition-duration: 8s; }

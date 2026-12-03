@@ -29,8 +29,20 @@ const EMOTIONS = [
   { key: "neutral", label: "무표정", color: "#8b93a8" },
   { key: "sad", label: "슬픔", color: "#7aa2f7" },
   { key: "angry", label: "화남", color: "#ef7f7f" },
+  { key: "fear", label: "불안", color: "#b09cf0" },
   { key: "surprise", label: "놀람", color: "#f5c76b" },
 ];
+
+// 개발·테스트용 가상 표정 (화면에는 없음. 콘솔에서 __odm.setPreset("office") 처럼 사용)
+const PRESETS = {
+  genuine: { label: "진짜 웃음", emoji: "😄", b: { mouthSmileLeft: .75, mouthSmileRight: .75, cheekSquintLeft: .55, cheekSquintRight: .55, eyeSquintLeft: .5, eyeSquintRight: .5 } },
+  office: { label: "업무용 미소", emoji: "🙂", fixed: true, b: { mouthSmileLeft: .6, mouthSmileRight: .6, cheekSquintLeft: .04, cheekSquintRight: .04, eyeSquintLeft: .05, eyeSquintRight: .05 } },
+  tired: { label: "지침·우울", emoji: "😞", b: { mouthFrownLeft: .5, mouthFrownRight: .5, browInnerUp: .55, eyeBlinkLeft: .4, eyeBlinkRight: .4 } },
+  angry: { label: "짜증·분노", emoji: "😠", b: { browDownLeft: .7, browDownRight: .7, noseSneerLeft: .4, noseSneerRight: .4, mouthPressLeft: .5, mouthPressRight: .5 } },
+  anxious: { label: "불안·긴장", emoji: "😰", b: { browInnerUp: .6, eyeWideLeft: .5, eyeWideRight: .5, mouthStretchLeft: .5, mouthStretchRight: .5, mouthPressLeft: .3, mouthPressRight: .3 } },
+  surprise: { label: "놀람", emoji: "😲", b: { jawOpen: .7, eyeWideLeft: .6, eyeWideRight: .6, browOuterUpLeft: .6, browOuterUpRight: .6 } },
+  neutral: { label: "무표정", emoji: "😐", b: {} },
+};
 
 const state = {
   landmarker: null,
@@ -44,6 +56,11 @@ const state = {
   timeline: [],            // 1초 간격 { t, v, a }
   startTime: performance.now(),
   firstMessageAt: null,
+  sim: null,               // 프리셋 시뮬레이션 { key, b }
+  lastB: null,             // 최근 블렌드셰이프 (보정 후)
+  lastFeat: null,
+  events: [],              // CSV용 이벤트 로그
+  tone: "공감형",
   beforeVA: null,          // 첫 메시지 전 20초 평균
   officeSmile: false,
   lastText: null,          // { v, a }
@@ -86,6 +103,7 @@ export function faceFeatures(b) {
   const jawOpen = g("jawOpen");
   const mouthPress = pair("mouthPress");
   const noseSneer = pair("noseSneer");
+  const mouthStretch = pair("mouthStretch");
 
   // 기본 감정 점수 (AU 조합 근사)
   const raw = {
@@ -93,6 +111,7 @@ export function faceFeatures(b) {
     sad: clamp(frown * 0.9 + browInnerUp * 0.7 - smile * 0.6),                // AU1 + AU15
     angry: clamp(browDown * 0.9 + noseSneer * 0.6 + mouthPress * 0.4 - smile * 0.5), // AU4 + AU9 + AU24
     surprise: clamp(jawOpen * 0.6 + eyeWide * 0.7 + browOuterUp * 0.5 - browDown * 0.3), // AU1+2 + AU5 + AU26
+    fear: clamp(browInnerUp * 0.5 + eyeWide * 0.5 + mouthStretch * 0.6 - smile * 0.5 - jawOpen * 0.3), // AU1 + AU5 + AU20
   };
   const peak = Math.max(...Object.values(raw));
   raw.neutral = clamp(0.55 - peak);
@@ -102,11 +121,11 @@ export function faceFeatures(b) {
 
   // 러셀 원형 모델 좌표 (-1 ~ 1)
   const v = clamp(
-    probs.happy * 1.0 + probs.surprise * 0.15 - probs.sad * 0.9 - probs.angry * 0.9,
+    probs.happy * 1.0 + probs.surprise * 0.15 - probs.sad * 0.9 - probs.angry * 0.9 - probs.fear * 0.7,
     -1, 1
   );
   const a = clamp(
-    probs.surprise * 1.0 + probs.angry * 0.75 + probs.happy * 0.35 - probs.sad * 0.45 - probs.neutral * 0.25 +
+    probs.surprise * 1.0 + probs.angry * 0.75 + probs.fear * 0.8 + probs.happy * 0.35 - probs.sad * 0.45 - probs.neutral * 0.25 +
       (eyeWide + jawOpen) * 0.25,
     -1, 1
   );
@@ -207,27 +226,57 @@ function loop() {
       const lm = res.faceLandmarks[0];
       if (state.showMesh) drawMesh(lm);
 
-      const rawB = blendMap(res.faceBlendshapes[0].categories);
-      if (state.calibrating) collectCalibration(rawB, now);
-      const f = faceFeatures(applyBaseline(rawB));
-
-      const F = state.face;
-      if (!F.probs) F.probs = { ...f.probs };
-      for (const k in f.probs) F.probs[k] += EMA * (f.probs[k] - F.probs[k]);
-      F.v += EMA * (f.v - F.v);
-      F.a += EMA * (f.a - F.a);
-      F.detected = true;
-
-      state.recent.push({ t: now, smile: f.smile, duchenne: f.duchenne, v: F.v, a: F.a });
-      while (state.recent.length && now - state.recent[0].t > 10000) state.recent.shift();
-      state.officeSmile = detectOfficeSmile(state.recent, now);
-      if (!state.calibrating) setFaceStatus("얼굴 인식 중", true);
-    } else {
+      if (!state.sim) {
+        const rawB = blendMap(res.faceBlendshapes[0].categories);
+        if (state.calibrating) collectCalibration(rawB, now);
+        processBlend(applyBaseline(rawB), now);
+        if (!state.calibrating) setFaceStatus("얼굴 인식 중", true);
+      }
+    } else if (!state.sim) {
       state.face.detected = false;
       if (!state.calibrating) setFaceStatus("얼굴이 보이지 않아요");
     }
   }
   requestAnimationFrame(loop);
+}
+
+// 카메라와 프리셋 시뮬레이션이 함께 쓰는 공통 처리
+function processBlend(b, now) {
+  const f = faceFeatures(b);
+  state.lastB = b;
+  state.lastFeat = f;
+  const F = state.face;
+  if (!F.probs) F.probs = { ...f.probs };
+  for (const k in f.probs) F.probs[k] += EMA * (f.probs[k] - F.probs[k]);
+  F.v += EMA * (f.v - F.v);
+  F.a += EMA * (f.a - F.a);
+  F.detected = true;
+  state.recent.push({ t: now, smile: f.smile, duchenne: f.duchenne, v: F.v, a: F.a });
+  while (state.recent.length && now - state.recent[0].t > 10000) state.recent.shift();
+  state.officeSmile = detectOfficeSmile(state.recent, now);
+}
+
+// 프리셋 시뮬레이션: 약 30fps로 가상 블렌드셰이프를 흘려 보낸다 (업무용 미소는 거의 고정)
+setInterval(() => {
+  if (!state.sim) return;
+  const p = PRESETS[state.sim.key];
+  const noise = p.fixed ? 0.01 : 0.06;
+  const b = {};
+  for (const k in p.b) b[k] = clamp(p.b[k] + (Math.random() - 0.5) * noise);
+  processBlend(b, performance.now());
+}, 33);
+
+function setPreset(key) {
+  if (!key || state.sim?.key === key) {
+    state.sim = null;
+    if (!state.running) state.face.detected = false;
+    setFaceStatus(state.running ? "카메라로 복귀" : "시뮬레이션 꺼짐", state.running);
+  } else {
+    state.sim = { key };
+    state.recent = [];
+    setFaceStatus(`시뮬레이션: ${PRESETS[key].label}`, true);
+    logEvent("preset", PRESETS[key].label);
+  }
 }
 
 function drawMesh(lm) {
@@ -270,6 +319,19 @@ barsEl.innerHTML = EMOTIONS.map(
     </div>`
 ).join("");
 
+// 미소 진정성 게이지: 입꼬리(AU12)와 눈가(AU6) 움직임을 나란히 보여 준다 (뒤센 미소 개념)
+function renderGauge() {
+  const d = state.lastFeat;
+  if (!d) return;
+  const b = state.lastB;
+  const eye = (((b.eyeSquintLeft || 0) + (b.eyeSquintRight || 0) + (b.cheekSquintLeft || 0) + (b.cheekSquintRight || 0)) / 4);
+  $("gMouth").style.width = Math.round(clamp(d.smile) * 100) + "%";
+  $("gEye").style.width = Math.round(clamp(eye) * 100) + "%";
+  $("duchenne").textContent = d.smile < 0.2 ? "지금은 미소가 거의 없어요."
+    : d.duchenne < 0.45 ? "입만 웃고 있어요. 혹시 아직 업무 중인 얼굴인가요?"
+    : "눈까지 함께 웃고 있어요. 진짜 웃음에 가까워요.";
+}
+
 function renderBars() {
   const p = state.face.probs;
   if (!p) return;
@@ -282,6 +344,7 @@ function renderBars() {
     row.classList.toggle("lead", k === top);
   }
   $("smileFlag").classList.toggle("hidden", !state.officeSmile);
+  renderGauge();
 }
 
 // 러셀(1980) 원형 모델 위 감정 단어 배치 (각도: 쾌 0°, 각성 90°)
@@ -408,6 +471,7 @@ const timelineChart = new Chart($("timeline"), {
       { label: "표정 쾌-불쾌 (Valence)", data: [], borderColor: "#f2a65a", backgroundColor: "#f2a65a22", fill: "origin", pointRadius: 0, tension: 0.3, borderWidth: 2 },
       { label: "표정 각성 (Arousal)", data: [], borderColor: "#b09cf0", pointRadius: 0, tension: 0.3, borderWidth: 1.5, borderDash: [4, 3] },
       { label: "말(텍스트) 쾌-불쾌", type: "scatter", data: [], backgroundColor: "#7cc3c9", pointRadius: 6, pointStyle: "rectRot" },
+      { label: "퇴근 처방 사용", type: "scatter", data: [], backgroundColor: "#f5c76b", pointRadius: 7, pointStyle: "triangle" },
     ],
   },
   options: {
@@ -479,11 +543,18 @@ function renderLoop() {
 
 // 1초마다 시계열 샘플링
 setInterval(() => {
-  if (!state.running || !state.face.detected) return;
+  if ((!state.running && !state.sim) || !state.face.detected) return;
   const ms = performance.now();
   const t = Math.round((ms - state.startTime) / 1000);
   const { v, a } = state.face;
-  state.timeline.push({ t, ms, v, a });
+  state.timeline.push({
+    t, ms, v, a,
+    probs: { ...state.face.probs },
+    smile: state.lastFeat?.smile ?? 0,
+    duchenne: state.lastFeat?.duchenne ?? 0,
+    officeSmile: state.officeSmile,
+    source: state.sim ? "preset:" + PRESETS[state.sim.key].label : "camera",
+  });
   if (state.timeline.length > 900) state.timeline.shift();
   state.balance.face[polarity(v)]++;
 
@@ -503,7 +574,7 @@ setInterval(() => {
 function faceSnapshot() {
   const now = performance.now();
   const win = state.recent.filter((r) => now - r.t < 5000);
-  if (!state.running || !win.length || !state.face.probs) return null;
+  if ((!state.running && !state.sim) || !win.length || !state.face.probs) return null;
   const probs = state.face.probs;
   const top = Object.entries(probs).sort((a, b) => b[1] - a[1])[0];
   return {
@@ -550,11 +621,26 @@ function fuse(face, text, mismatch) {
   return { v: wText * text.v + (1 - wText) * face.v, a: wText * text.a + (1 - wText) * face.a };
 }
 
-function showMismatch(m) {
-  const el = $("mismatch");
-  if (!m) { el.classList.add("hidden"); return; }
-  el.innerHTML = `⚠️ <b>${m.title}</b> · ${m.desc} <br/>→ 대화 톤을 <b>${m.tone}</b>으로 바꿨어요.`;
-  el.classList.remove("hidden");
+// 언어(말)-비언어(표정) 일치 상태 배너
+function renderCongruence(m, face, text) {
+  const el = $("congruence");
+  let cls, title, desc;
+  if (!face) {
+    cls = "idle"; title = "얼굴이 비치지 않아요";
+    desc = "카메라를 켜면 얼굴과 말을 함께 비춰 볼게요. 지금은 말만 보고 답해요.";
+  } else if (m) {
+    cls = "bad"; title = `얼굴과 말이 엇갈려요 · ${m.title}`; desc = m.desc;
+  } else {
+    cls = "good"; title = "얼굴과 말이 같은 이야기를 해요"; desc = "표정과 말의 감정 방향이 같아요. 말한 감정을 그대로 받아 줄게요.";
+  }
+  state.tone = m ? m.tone : "공감형";
+  el.className = "congruence " + cls;
+  $("congTitle").textContent = title;
+  $("congDesc").textContent = desc;
+  $("toneTag").textContent = `대화 톤: ${state.tone}`;
+  const icon = (v) => (v > 0.15 ? "😊" : v < -0.15 ? "😞" : "😐");
+  $("cFace").textContent = face ? icon(face.v) : "📷";
+  $("cText").textContent = text ? icon(text.v) : "💬";
 }
 
 /* ------------------------------------------------------------------ *
@@ -667,7 +753,7 @@ const REC = {
   tense: {
     music: { title: "심박을 낮추는 느린 템포 로파이·피아노", query: "lofi piano calm down after work" },
     color: ["#7cc3c9", "차분한 청록", "긴장을 가라앉히는 차가운 계열"],
-    tip: "4초 들이쉬고, 7초 멈추고, 8초 내쉬기(4-7-8 호흡)를 3번 해 보세요.",
+    tip: "의자에 등을 기대고 손에 쥔 것을 모두 내려놓은 채, 숨을 길게 세 번 내쉬어 보세요.",
   },
   down: {
     music: { title: "따뜻한 어쿠스틱·잔잔한 위로곡", query: "따뜻한 위로 어쿠스틱 플레이리스트" },
@@ -769,7 +855,7 @@ async function onSend(e) {
     timelineChart.data.datasets[2].data.push({ x: t, y: analysis.v });
     timelineChart.update();
     renderBalance();
-    showMismatch(mismatch);
+    renderCongruence(mismatch, face, analysis);
     renderRec(fused, ai);
 
     const faceTag = face ? `<span class="tag">표정: ${face.dominant} ${face.dominantPct}%</span>` : `<span class="tag">카메라 꺼짐</span>`;
@@ -779,6 +865,7 @@ async function onSend(e) {
     typing.remove();
     addMsg("bot", reply, state.apiKey ? "" : `<span class="tag">데모 응답</span>`);
     state.messages.push({ role: "user", text, face, analysis, mismatch }, { role: "bot", text: reply });
+    logEvent("chat", text, { textV: analysis.v, textA: analysis.a, textEmotion: analysis.emotion, mismatch: mismatch?.title || "일치", tone: state.tone });
     if (!state.apiKey) state.history.push({ role: "user", parts: [{ text }] }, { role: "model", parts: [{ text: reply }] });
     $("diaryBtn").disabled = false;
   } catch (err) {
@@ -817,6 +904,7 @@ async function writeDiary() {
         `대화를 시작할 때 내 표정은 '${before}'에 가까웠고, 지금은 '${after}'에 가깝다. 오늘 일은 오늘에 두고, 내일은 조금 더 가볍게 출근하자.`;
     }
     addMsg("bot", "📝 오늘의 퇴근 일기\n\n" + diary.trim(), `<span class="tag">저장되지 않아요 · 필요하면 복사해 두세요</span>`);
+    markTool("퇴근 일기");
   } catch (err) {
     addMsg("bot", "⚠️ " + err.message);
   } finally {
@@ -872,9 +960,78 @@ $("chatInput").addEventListener("keydown", (e) => {
   }
 });
 $("diaryBtn").addEventListener("click", writeDiary);
+$("releaseBtn").addEventListener("click", () => (release.timer ? stopRelease() : startRelease()));
 
 setupRussellCanvas();
 uiTick();
 
+/* ------------------------------------------------------------------ *
+ * 12. 퇴근 처방 도구
+ * ------------------------------------------------------------------ */
+function logEvent(type, detail, extra = {}) {
+  state.events.push({ t: Math.round((performance.now() - state.startTime) / 1000), type, detail, ...extra });
+}
+
+// 처방을 쓴 순간을 시계열 그래프에 표시 (사용 전후 변화 확인용)
+function markTool(name) {
+  const t = Math.round((performance.now() - state.startTime) / 1000);
+  timelineChart.data.datasets[3].data.push({ x: t, y: state.face.probs ? state.face.v : 0 });
+  timelineChart.update();
+  logEvent("tool", name);
+}
+
+// 미소 내려놓기 30초: 하루 종일 붙잡고 있던 입꼬리 힘을 의식적으로 푸는 퇴근 의식.
+// 카메라가 켜져 있으면 시작과 끝의 입꼬리 수치를 비교해 실제로 풀렸는지 알려 준다.
+const release = { timer: null };
+const STEPS = [
+  ["입꼬리에 들어간 힘을 천천히 빼 보세요", 10, "soft"],
+  ["어금니를 떼고 턱과 어깨를 툭 내려놓아요", 10, "soft"],
+  ["코로 들이쉬고, 입으로 길게 내쉬어요", 10, "out"],
+];
+const smileNow = () => {
+  const now = performance.now();
+  const w = state.recent.filter((r) => now - r.t < 2000);
+  return w.length ? mean(w.map((r) => r.smile)) : null;
+};
+function startRelease() {
+  $("releasePanel").classList.remove("hidden");
+  $("releaseBtn").textContent = "그만하기";
+  const startSmile = smileNow();
+  markTool("미소 내려놓기 시작");
+  let step = 0, left = STEPS[0][1];
+  const paint = () => {
+    $("releaseCircle").className = "release-circle " + STEPS[step][2];
+    $("releaseLabel").textContent = `${STEPS[step][0]} · ${left}`;
+  };
+  paint();
+  release.timer = setInterval(() => {
+    left--;
+    if (left <= 0) {
+      step++;
+      if (step >= STEPS.length) {
+        stopRelease();
+        const endSmile = smileNow();
+        let msg = "30초 동안 수고했어요. 이제 진짜 퇴근이에요.";
+        if (startSmile !== null && endSmile !== null) {
+          msg = endSmile < startSmile - 0.05
+            ? `입꼬리 힘이 ${startSmile.toFixed(2)} → ${endSmile.toFixed(2)}로 풀렸어요. 얼굴도 퇴근했네요.`
+            : `입꼬리 수치가 ${startSmile.toFixed(2)} → ${endSmile.toFixed(2)}예요. 아직 얼굴이 긴장을 기억하고 있나 봐요. 한 번 더 해도 좋아요.`;
+        }
+        addMsg("bot", "😮‍💨 " + msg);
+        markTool("미소 내려놓기 완료");
+        return;
+      }
+      left = STEPS[step][1];
+    }
+    paint();
+  }, 1000);
+}
+function stopRelease() {
+  clearInterval(release.timer);
+  release.timer = null;
+  $("releasePanel").classList.add("hidden");
+  $("releaseBtn").textContent = "😮‍💨 미소 내려놓기 30초";
+}
+
 // 테스트/디버깅용 (콘솔에서 확인 가능)
-window.__odm = { state, faceFeatures, detectMismatch, lexiconScore, zoneOf, detectOfficeSmile };
+window.__odm = { state, faceFeatures, detectMismatch, lexiconScore, zoneOf, detectOfficeSmile, setPreset };

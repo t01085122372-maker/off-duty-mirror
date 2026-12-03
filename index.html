@@ -60,15 +60,28 @@
         <label class="check small"><input id="meshToggle" type="checkbox" checked /> 랜드마크 표시</label>
       </div>
       <div class="emo-bars" id="emoBars"></div>
+      <div class="smile-gauge">
+        <h3 class="sub">미소 진정성 <span class="muted small">입은 웃는데 눈은 안 웃으면 '업무용 미소'에 가까워요</span></h3>
+        <div class="gauge-row"><span>입꼬리</span><div class="emo-track"><div class="emo-fill" id="gMouth" style="background:#f2a65a"></div></div></div>
+        <div class="gauge-row"><span>눈가</span><div class="emo-track"><div class="emo-fill" id="gEye" style="background:#7cc3c9"></div></div></div>
+        <p class="muted small" id="duchenne">미소가 감지되면 표시돼요.</p>
+      </div>
     </section>
 
     <!-- 2. 공감 채팅 -->
     <section class="card chat-card">
       <div class="card-head">
         <h2>② 오늘의 이야기</h2>
-        <button id="diaryBtn" class="btn small" disabled>📝 퇴근 일기 쓰기</button>
+        <span class="tag tone" id="toneTag">대화 톤: 공감형</span>
       </div>
-      <div id="mismatch" class="mismatch hidden" role="status"></div>
+      <div id="congruence" class="congruence idle" role="status">
+        <div class="mirror-pair"><span id="cFace">🙂</span><small>얼굴</small></div>
+        <div class="mirror-mid">
+          <b id="congTitle">거울이 기다리는 중</b>
+          <p id="congDesc">말을 보내면 얼굴과 말이 같은 이야기를 하는지 비춰 볼게요.</p>
+        </div>
+        <div class="mirror-pair"><span id="cText">💬</span><small>말</small></div>
+      </div>
       <div class="messages" id="messages" aria-live="polite">
         <div class="msg bot">
           <div class="bubble">오늘 하루 고생 많으셨어요. 카메라를 켜고, 오늘 있었던 일을 편하게 적어 주세요. 표정과 말을 함께 보고 이야기 나눌게요.</div>
@@ -89,16 +102,24 @@
       <ul class="legend">
         <li><span class="dot face"></span>지금 표정</li>
         <li><span class="dot text"></span>최근 말(텍스트)</li>
-        <li><span class="dot before"></span>대화 시작 전 표정</li>
+        <li><span class="dot before"></span>퇴근 직후 표정</li>
       </ul>
       <p class="readout" id="vaReadout">쾌-불쾌 0.00 · 각성 0.00</p>
     </section>
 
     <!-- 4. 추천 -->
     <section class="card rec-card">
-      <div class="card-head"><h2>④ 지금 마음에 맞는 추천</h2></div>
+      <div class="card-head"><h2>④ 퇴근 처방</h2></div>
       <div id="rec" class="rec">
-        <p class="muted">대화를 나누면 지금 감정 상태에 맞춰 음악과 짧은 휴식 방법을 추천해 드려요.</p>
+        <p class="muted">대화를 나누면 지금 감정 상태에 맞춰 음악, 컬러, 짧은 휴식 방법을 추천해 드려요.</p>
+      </div>
+      <div class="tools">
+        <button id="releaseBtn" class="btn small" title="카메라로 입꼬리 힘이 실제로 풀렸는지 확인하며 30초 동안 따라 해요">😮‍💨 미소 내려놓기 30초</button>
+        <button id="diaryBtn" class="btn small" disabled>📝 퇴근 일기</button>
+      </div>
+      <div id="releasePanel" class="release hidden">
+        <div id="releaseCircle" class="release-circle"></div>
+        <p id="releaseLabel">준비</p>
       </div>
     </section>
 
@@ -116,15 +137,15 @@
       <div class="card-head"><h2>⑥ 감정 밸런스</h2></div>
       <div class="chart-box short"><canvas id="balance"></canvas></div>
       <div class="loop" id="loop">
-        <h3>대화 전 → 지금</h3>
-        <p class="muted small">첫 메시지 전 20초와 최근 20초의 표정 평균을 비교해요.</p>
+        <h3>퇴근 직후 → 지금</h3>
+        <p class="muted small">첫 이야기를 꺼내기 전 20초와 최근 20초의 표정을 비교해요.</p>
         <div class="loop-row"><span id="beforeZone" class="zone">-</span><span class="arrow">→</span><span id="nowZone" class="zone">-</span></div>
       </div>
     </section>
   </main>
 
   <footer class="foot">
-    <p>감성컴퓨팅 기말 프로젝트 · MediaPipe Face Landmarker + Gemini API + Chart.js · 얼굴 영상과 랜드마크는 이 브라우저의 메모리에서만 처리되고, Gemini에는 텍스트와 감정 수치(예: "행복 62%")만 전달됩니다. 새로고침하면 모든 기록이 사라집니다.</p>
+    <p>감성컴퓨팅 기말 프로젝트 · MediaPipe Face Landmarker + Gemini API + Chart.js · 얼굴 영상과 랜드마크는 이 브라우저의 메모리에서만 처리되고, Gemini에는 텍스트와 감정 수치(예: "행복 62%")만 전달됩니다. 새로고침하면 모든 기록이 사라집니다. 이 앱은 전문 심리 상담을 대체하지 않습니다. 힘든 마음이 계속되면 정신건강 위기상담전화 109(24시간)에 연락하세요.</p>
   </footer>
 
   <script type="module" src="app.js"></script>
