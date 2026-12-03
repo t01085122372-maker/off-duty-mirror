@@ -576,15 +576,25 @@ function faceSnapshot() {
   const win = state.recent.filter((r) => now - r.t < 5000);
   if ((!state.running && !state.sim) || !win.length || !state.face.probs) return null;
   const probs = state.face.probs;
-  const top = Object.entries(probs).sort((a, b) => b[1] - a[1])[0];
+  const sorted = Object.entries(probs).sort((a, b) => b[1] - a[1]);
+  const label = (k) => EMOTIONS.find((e) => e.key === k).label;
+  const v = mean(win.map((r) => r.v)), a = mean(win.map((r) => r.a));
+  const smile = mean(win.map((r) => r.smile));
+  const smiling = win.filter((r) => r.smile > 0.2);
+  // 퇴근 직후(첫 메시지 전) 대비 지금 표정이 어떻게 달라졌는지
+  const startVA = state.beforeVA;
   return {
-    v: mean(win.map((r) => r.v)),
-    a: mean(win.map((r) => r.a)),
-    smile: mean(win.map((r) => r.smile)),
-    dominant: EMOTIONS.find((e) => e.key === top[0]).label,
-    dominantPct: Math.round(top[1] * 100),
+    v, a, smile,
+    duchenne: smiling.length ? mean(smiling.map((r) => r.duchenne)) : null,
+    dominant: label(sorted[0][0]),
+    dominantPct: Math.round(sorted[0][1] * 100),
+    second: label(sorted[1][0]),
+    secondPct: Math.round(sorted[1][1] * 100),
     probs: Object.fromEntries(EMOTIONS.map((e) => [e.label, Math.round(probs[e.key] * 100)])),
     officeSmile: state.officeSmile,
+    zone: zoneOf(v, a).name,
+    startZone: startVA ? zoneOf(startVA.v, startVA.a).name : null,
+    dv: startVA ? v - startVA.v : null,
   };
 }
 
@@ -648,23 +658,31 @@ function renderCongruence(m, face, text) {
  * ------------------------------------------------------------------ */
 const SYSTEM_PROMPT = `너는 "퇴근 거울"이라는 감정 정리 도우미야. 사용자는 콜센터·매장 등에서 하루 종일 웃는 얼굴로 일하는 감정노동 직장인이고, 퇴근 후 10분 동안 오늘의 감정을 내려놓으려고 이 앱을 쓴다.
 
-매 메시지마다 [표정 분석]이 함께 들어온다(웹캠 표정을 수치로 요약한 것, 이미지는 없음). 사용자의 말과 표정을 함께 보고 다음 JSON만 출력해.
+매 메시지마다 웹캠 표정을 수치로 요약한 [표정 분석], [미소 상태], [표정 변화], [시스템 1차 판정]이 함께 들어온다(이미지는 없음). 너의 핵심 역할은 '말'과 '표정' 두 신호를 함께 읽고, 그 사람이 지금 실제로 느끼는 감정을 구체적으로 알아봐 주는 것이다. 다음 JSON만 출력해.
 {
- "text_emotion": "말에서 느껴지는 감정 한 단어 (예: 지침, 억울함, 분노, 안도, 기쁨, 담담함)",
- "text_valence": -1.0~1.0 (말의 쾌-불쾌),
- "text_arousal": -1.0~1.0 (말의 각성: 흥분·긴장은 +, 피곤·무기력은 -),
- "reply": "사용자에게 할 답장 (한국어, 2~4문장)",
- "music": { "title": "지금 감정에 맞는 플레이리스트 주제나 곡 분위기 (짧게)", "query": "유튜브 검색어" },
+ "text_emotion": "말에서 느껴지는 감정 한 단어 (예: 억울함, 분노, 체념, 지침, 불안, 서운함, 안도, 기쁨)",
+ "hidden_emotion": "말과 표정을 합쳐 추정한, 겉으로 드러나지 않은 감정 한 단어 (없으면 text_emotion과 같게)",
+ "text_valence": -1.0~1.0 (말의 쾌-불쾌. "늘 있는 일이지", "괜찮아요" 같은 축소·체념 표현 뒤의 부정적 사건도 반영),
+ "text_arousal": -1.0~1.0 (말의 각성: 분노·긴장은 +, 피곤·무기력은 -),
+ "reading": "표정과 말에서 읽은 것을 한 문장으로. 예: 표정은 ○○, 말에는 ○○, 그래서 실제로는 ○○에 가까워 보임",
+ "reply": "사용자에게 할 답장 (한국어, 3~4문장)",
+ "music": { "title": "지금 감정에 맞는 플레이리스트 주제 (짧게)", "query": "유튜브 검색어" },
  "tip": "지금 바로 할 수 있는 1분짜리 휴식 행동 한 가지"
 }
 
-답장 규칙:
-- 반말 대신 부드러운 존댓말. 훈계·진단·과장된 긍정 금지. 상담사처럼 "고객님" 같은 업무 말투도 쓰지 마.
-- [불일치]가 "업무용 미소"면: 웃는 얼굴 뒤의 힘든 마음을 먼저 알아봐 주고, 이제 퇴근했으니 미소를 내려놔도 된다는 위로형 톤으로.
-- [불일치]가 "괜찮은 척"이면: 말을 부정하지 말고 "표정이 조금 지쳐 보이는데"처럼 조심스럽게 한 번 더 물어보는 확인형 톤으로.
-- 불일치가 없으면 말한 감정을 그대로 받아 주는 공감형 톤으로.
+답장(reply) 작성 순서:
+1) 읽은 감정을 구체적으로 짚기: 사용자가 쓴 표현이나 사건(예: "소리 지르는 고객 세 명")을 그대로 짧게 인용하고, 거기서 느껴지는 감정을 이름 붙여 말해. 카메라가 켜져 있으면 표정에서 본 것도 관찰형으로 함께 말해 ("입은 웃고 있는데 눈가는 그대로예요"처럼). 숫자·퍼센트는 말하지 마.
+2) 그 감정이 그럴 만하다고 인정해 주기 (왜 그런 감정이 드는지 상황과 연결).
+3) 마지막에 짧은 열린 질문 하나 (이전 질문과 겹치지 않게, 대화 흐름을 이어서).
+
+톤 규칙:
+- 부드러운 존댓말. "힘내세요", "다 잘될 거예요" 같은 뻔한 말, 훈계, 진단, 과장된 긍정은 금지. "고객님" 같은 업무 말투도 쓰지 마.
+- 업무용 미소(표정 긍정 + 말 부정, 또는 입만 웃는 고정 미소): 웃는 얼굴 뒤의 마음을 먼저 알아봐 주고, 이제 퇴근했으니 그 미소는 내려놔도 된다는 위로형 톤.
+- 괜찮은 척(말 긍정 + 표정 부정): 말을 부정하지 말고, 표정에서 본 것을 조심스럽게 전하며 한 번 더 물어보는 확인형 톤.
+- 일치: 말한 감정을 그대로 받아 주는 공감형 톤.
+- [표정 변화]가 좋아지는 쪽이면 그 변화도 한마디 짚어 줘 (정서 피드백).
 - 자해·자살 위험이 보이면 공감한 뒤 정신건강 위기상담전화 109 같은 전문 도움을 안내해.
-- 표정 수치는 참고용 추정치라는 점을 기억하고 단정하지 마.`;
+- 표정 수치는 추정치라서 단정하지 말고 "~해 보여요", "~처럼 느껴져요"로 말해. 카메라가 꺼져 있으면 표정 이야기는 하지 마.`;
 
 async function callGemini(contents, system, json = true) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(state.model)}:generateContent`;
@@ -702,48 +720,143 @@ function parseJSON(text) {
 }
 
 function describeFace(face, mismatchHint) {
-  if (!face) return "[표정 분석] 카메라 꺼짐 (말만 보고 판단)";
-  return `[표정 분석] 주요 표정: ${face.dominant} ${face.dominantPct}% | 감정 분포: ${
+  if (!face) return "[표정 분석] 카메라 꺼짐 (말만 보고 판단할 것. 표정을 아는 척하지 말 것)";
+  const smileNote = face.smile < 0.2 ? "미소 거의 없음"
+    : face.duchenne !== null && face.duchenne < 0.45 ? `입꼬리만 올라감(미소 ${face.smile.toFixed(2)}), 눈가는 거의 안 움직임 → 진짜 웃음보다 습관적·업무용 미소에 가까움`
+    : `눈가까지 함께 웃음(미소 ${face.smile.toFixed(2)}) → 비교적 자연스러운 웃음`;
+  const trend = face.startZone
+    ? `퇴근 직후 '${face.startZone}' → 지금 '${face.zone}' (쾌-불쾌 ${face.dv >= 0 ? "+" : ""}${face.dv.toFixed(2)})`
+    : `지금 '${face.zone}' (첫 메시지)`;
+  return `[표정 분석] 주요 표정: ${face.dominant} ${face.dominantPct}%, 다음: ${face.second} ${face.secondPct}% | 감정 분포: ${
     Object.entries(face.probs).map(([k, v]) => `${k} ${v}%`).join(", ")
-  } | 쾌-불쾌 ${face.v.toFixed(2)}, 각성 ${face.a.toFixed(2)} | 미소 강도 ${face.smile.toFixed(2)}` +
-    (face.officeSmile ? " | 고정된 미소(눈가 움직임 적음) 감지됨" : "") +
-    `\n[불일치] ${mismatchHint || "판단은 너에게 맡김: 말의 감정과 표정이 반대 방향이면 해당 톤 규칙을 따를 것"}`;
+  } | 쾌-불쾌 ${face.v.toFixed(2)}, 각성 ${face.a.toFixed(2)}\n[미소 상태] ${smileNote}` +
+    (face.officeSmile ? " | 8초 이상 같은 미소로 고정됨" : "") +
+    `\n[표정 변화] ${trend}` +
+    `\n[시스템 1차 판정] ${mismatchHint || "뚜렷한 불일치 신호 없음 (말의 감정은 네가 다시 판단해서, 표정과 반대 방향이면 해당 톤 규칙을 따를 것)"}`;
 }
 
 /* ------------------------------------------------------------------ *
  * 8. 데모 모드 (API 키가 없을 때의 간단한 규칙 기반 대체)
  * ------------------------------------------------------------------ */
-const LEX = {
-  neg: ["힘들", "짜증", "우울", "슬프", "슬펐", "지쳤", "지친", "지침", "피곤", "화나", "화났", "소리", "진상", "스트레스", "싫", "울었", "울고", "답답", "외롭", "불안", "무섭", "최악", "망했", "서럽", "서러", "억울", "욕", "혼났", "짜증나", "그만두", "죽겠", "아프", "눈물", "괴롭", "귀찮"],
-  pos: ["좋았", "좋아", "행복", "기쁘", "기뻤", "신나", "괜찮", "재밌", "재미있", "고마", "다행", "뿌듯", "편안", "즐거", "최고", "설레", "칭찬", "웃겼", "맛있"],
-  hi: ["화나", "화났", "짜증", "소리", "불안", "신나", "설레", "억울", "무섭", "진상", "욕"],
-  lo: ["피곤", "지쳤", "지친", "지침", "우울", "졸려", "무기력", "멍", "귀찮", "죽겠"],
-};
+// 감정 사전: 감정노동 상황에서 자주 나오는 표현을 감정별로 묶음 (데모 모드와 1차 판정에 사용)
+const EMO_LEX = [
+  { emo: "분노", v: -0.8, a: 0.7, words: ["화나", "화났", "열받", "짜증", "빡치", "소리 지", "소리를", "고함", "욕을", "욕하", "진상", "따지", "막말", "반말"] },
+  { emo: "억울함", v: -0.7, a: 0.4, words: ["억울", "내 잘못", "왜 나", "서럽", "서러", "혼났", "혼나", "탓을"] },
+  { emo: "지침", v: -0.6, a: -0.6, words: ["지쳤", "지친", "지침", "피곤", "힘들", "힘드", "녹초", "기운", "죽겠", "졸려", "무기력", "방전", "안 괜찮", "괜찮지 않"] },
+  { emo: "슬픔", v: -0.7, a: -0.4, words: ["슬프", "슬펐", "우울", "울었", "울고", "눈물", "외롭", "서운", "속상"] },
+  { emo: "불안", v: -0.6, a: 0.6, words: ["불안", "걱정", "무섭", "긴장", "숨이 막", "숨막", "출근하기 싫", "내일 또", "떨려"] },
+  { emo: "체념", v: -0.4, a: -0.3, words: ["늘 있는", "원래 그", "그러려니", "어쩔 수", "다들 그", "뭐 어때", "익숙", "그냥 그렇", "참았", "참아야"] },
+  { emo: "안도", v: 0.5, a: -0.3, words: ["괜찮", "다행", "편안", "끝났", "퇴근했", "쉬고"] },
+  { emo: "기쁨", v: 0.8, a: 0.5, words: ["좋았", "좋아", "행복", "기쁘", "기뻤", "신나", "재밌", "재미있", "뿌듯", "칭찬", "고마", "웃겼", "맛있", "최고"] },
+];
 export function lexiconScore(text) {
-  const count = (arr) => arr.reduce((n, w) => n + (text.includes(w) ? 1 : 0), 0);
-  const pos = count(LEX.pos), neg = count(LEX.neg), hi = count(LEX.hi), lo = count(LEX.lo);
-  const v = pos + neg ? clamp((pos - neg * 1.2) / (pos + neg), -1, 1) * Math.min(1, 0.5 + 0.25 * (pos + neg)) : 0;
-  const a = hi + lo ? clamp((hi - lo) / (hi + lo), -1, 1) * 0.7 : 0;
-  return { v, a, emotion: v < -0.2 ? (a > 0 ? "분노·긴장" : "지침") : v > 0.2 ? "안도·기쁨" : "담담함" };
+  const t = text.replace(/\s+/g, " ");
+  const hits = [];
+  for (const g of EMO_LEX) {
+    for (const w of g.words) {
+      if (!t.includes(w)) continue;
+      // "괜찮" 은 "안 괜찮", "괜찮지 않" 안에 들어 있으면 긍정으로 세지 않음
+      if (w === "괜찮" && /안 ?괜찮|괜찮지 ?않/.test(t)) continue;
+      hits.push({ ...g, word: w, at: t.indexOf(w) });
+    }
+  }
+  if (!hits.length) return { v: 0, a: 0, emotion: "담담함", emotions: [], hits: [] };
+  const count = {};
+  for (const h of hits) count[h.emo] = (count[h.emo] || 0) + 1;
+  const emotions = Object.keys(count).sort((x, y) => count[y] - count[x]);
+  const strength = Math.min(1, 0.6 + 0.15 * hits.length);
+  const negShare = hits.filter((h) => h.v < 0).length / hits.length;
+  // 부정 표현이 하나라도 섞이면 긍정 단어("괜찮", "늘 있는 일")보다 무게를 더 둔다 (축소·체념 화법)
+  const w = (h) => (h.v < 0 ? 1.5 : 1);
+  const sw = hits.reduce((n, h) => n + w(h), 0);
+  const v = clamp((hits.reduce((n, h) => n + h.v * w(h), 0) / sw) * strength, -1, 1);
+  const a = clamp(mean(hits.map((h) => h.a)) * strength, -1, 1);
+  return { v, a, emotion: emotions[0], emotions, hits, negShare };
 }
 
-function demoReply(text, mismatch, fused) {
-  const z = zoneOf(fused.v, fused.a).key;
-  let reply;
-  if (mismatch?.type === "masked_smile") {
-    reply = "얼굴은 웃고 계신데, 하신 말에는 많이 지친 마음이 묻어나요. 오늘 하루 종일 그 미소로 버티셨죠. 이제 퇴근했으니 그 미소는 내려놔도 돼요. 제일 마음에 남은 장면이 있다면 조금 더 들려주실래요?";
-  } else if (mismatch?.type === "fake_fine") {
-    reply = "괜찮다고 해 주셔서 다행이에요. 그런데 표정은 조금 지쳐 보이기도 해요. 혹시 말하지 않은 피곤함이 남아 있다면 여기서는 편하게 꺼내 놓아도 괜찮아요.";
-  } else if (z === "tense") {
-    reply = "그런 일을 웃으면서 받아내셨다니, 속으로 많이 참으셨겠어요. 그 화는 당연한 감정이에요. 잠깐 숨을 길게 내쉬고, 무슨 일이 있었는지 조금 더 말해 주셔도 좋아요.";
-  } else if (z === "down") {
-    reply = "오늘 정말 고생 많으셨어요. 지친 게 느껴져요. 지금은 잘 해내야 할 사람이 아무도 없으니, 그냥 쉬어도 괜찮아요.";
-  } else if (z === "happy" || z === "calm") {
-    reply = "좋은 순간이 있었다니 저도 반가워요. 오늘의 그 기분을 조금 더 오래 붙잡아 두면 좋겠어요. 어떤 점이 제일 좋았어요?";
-  } else {
-    reply = "말씀 잘 들었어요. 오늘 하루를 한 단어로 표현하면 어떤 단어일까요? 천천히 떠올려 보셔도 돼요.";
+// 사용자 문장에서 감정 단어가 들어 있는 짧은 구절을 뽑아 인용 (예: "소리 지르는 고객 세 명")
+function quoteAround(text, hit) {
+  const clauses = text.split(/[.!?…\n,]|그리고|근데|그래서/).map((c) => c.trim()).filter(Boolean);
+  const c = clauses.find((x) => x.includes(hit.word)) || clauses[0] || text;
+  return c.length > 24 ? c.slice(0, 24) + "…" : c;
+}
+
+const EMPATHY = {
+  분노: "그런 말을 듣고도 웃으며 응대해야 했다면, 화가 나는 게 당연해요.",
+  억울함: "내 잘못이 아닌 일로 고개를 숙여야 했다면 억울한 마음이 남을 수밖에 없어요.",
+  지침: "하루 종일 감정을 쓰고 나면 몸보다 마음이 먼저 방전돼요.",
+  슬픔: "그 마음을 혼자 삼키느라 많이 외로웠을 것 같아요.",
+  불안: "내일을 생각하면 벌써 숨이 막히는 그 느낌, 충분히 그럴 수 있어요.",
+  체념: "'늘 있는 일'이라고 넘기는 것도, 사실은 매번 참아 내고 있다는 뜻이에요.",
+  안도: "그래도 한숨 돌릴 수 있는 순간이 있었다니 다행이에요.",
+  기쁨: "그런 순간이 있었다니 저도 반가워요.",
+  담담함: "특별할 것 없어 보이는 하루도 사실은 많은 걸 견딘 하루예요.",
+};
+const QUESTIONS = {
+  분노: ["그 순간 실제로 하고 싶었던 말이 있었다면 여기서 해 봐도 돼요. 뭐라고 하고 싶었어요?", "그중에서 지금까지 제일 마음에 걸리는 장면은 어떤 거예요?"],
+  억울함: ["그때 누군가 내 편이 되어 줬다면 어떤 말을 듣고 싶었어요?", "그 일에서 제일 억울했던 한 가지를 꼽는다면요?"],
+  지침: ["지금 몸에서 제일 무거운 곳은 어디예요?", "오늘 남은 저녁, 딱 하나만 나를 위해 한다면 뭘 하고 싶어요?"],
+  슬픔: ["그 마음을 조금 더 이야기해 줄 수 있어요?", "오늘 그 이야기를 털어놓을 사람이 있었어요?"],
+  불안: ["내일 일 중에서 가장 걱정되는 장면은 어떤 거예요?", "지금 이 순간만 놓고 보면, 몸은 얼마나 긴장해 있는 것 같아요?"],
+  체념: ["정말 괜찮았던 걸까요, 아니면 괜찮아야 했던 걸까요?", "그 일이 '늘 있는 일'이 되기까지 얼마나 많이 참아 왔어요?"],
+  안도: ["오늘 버틸 수 있게 해 준 건 뭐였어요?", "그 안도감이 든 순간을 조금 더 들려줄래요?"],
+  기쁨: ["어떤 점이 제일 좋았어요?", "그 기분을 내일까지 조금 가져가려면 뭘 해 두면 좋을까요?"],
+  담담함: ["오늘 하루를 한 단어로 표현하면 어떤 단어일까요?", "오늘 가장 오래 머릿속에 남아 있는 장면은 뭐예요?"],
+};
+let qTurn = 0;
+// 받침 유무에 따라 조사 고르기 (분노가 / 억울함이, 분노와 / 억울함과)
+function josa(word, withFinal, without) {
+  const c = word.charCodeAt(word.length - 1);
+  const hasFinal = c >= 0xac00 && c <= 0xd7a3 && (c - 0xac00) % 28 !== 0;
+  return word + (hasFinal ? withFinal : without);
+}
+
+// 데모 모드 답장: 표정 관찰 + 말 인용 + 감정 이름 붙이기 + 공감 + 질문을 조합해 매번 달라지게 만든다
+function demoReply(text, analysis, face, mismatch) {
+  const top = analysis.emotion;
+  const hit = analysis.hits.find((h) => h.emo === top) || analysis.hits[0];
+  const parts = [];
+
+  // 1) 읽은 것을 짚기
+  let faceObs = "";
+  if (face) {
+    if (face.smile > 0.3 && face.duchenne !== null && face.duchenne < 0.45) faceObs = "입꼬리는 올라가 있는데 눈가는 거의 움직이지 않아요";
+    else if (face.smile > 0.3) faceObs = mismatch ? "얼굴은 웃고 있어요" : "눈가까지 웃고 있어요";
+    else faceObs = `얼굴은 '${face.dominant}'에 가까워 보여요`;
   }
-  return reply;
+  const others = analysis.emotions.filter((e) => e !== top && !["안도", "기쁨"].includes(e));
+  const emoText = others.length ? `${josa(top, "과", "와")} ${josa(others[0], "이", "가")}` : josa(top, "이", "가");
+  if (hit) {
+    const q = quoteAround(text, hit);
+    const link = mismatch ? "그런데" : "그리고";
+    parts.push(face ? `${faceObs}. ${link} "${q}"라는 말에서는 ${emoText} 느껴져요.` : `"${q}"라는 말에서 ${emoText} 느껴져요.`);
+  } else if (face) {
+    parts.push(`${faceObs}. 말로는 담담하게 이야기하셨지만, 오늘 하루가 어땠는지 조금 더 듣고 싶어요.`);
+  }
+
+  // 2) 톤별 핵심 문장
+  if (mismatch?.type === "masked_smile") {
+    parts.push(EMPATHY[top] || EMPATHY.지침);
+    parts.push("하루 종일 지켜 온 그 미소, 이제 퇴근했으니 내려놔도 돼요.");
+  } else if (mismatch?.type === "fake_fine") {
+    parts.push("괜찮다는 말도 진심일 수 있어요. 다만 얼굴은 조금 지친 이야기를 하고 있는 것 같아서요.");
+  } else {
+    parts.push(EMPATHY[top] || EMPATHY.담담함);
+    if (face?.dv !== null && face?.dv > 0.25) parts.push(`처음보다 표정이 한결 풀렸어요.`);
+  }
+
+  // 3) 질문
+  const qs = mismatch?.type === "fake_fine"
+    ? ["정말 괜찮았던 걸까요, 아니면 괜찮아야 했던 걸까요?", "괜찮다는 말 뒤에 아직 꺼내지 않은 이야기가 있다면 뭘까요?"]
+    : QUESTIONS[top] || QUESTIONS.담담함;
+  parts.push(qs[qTurn++ % qs.length]);
+  return parts.join(" ");
+}
+
+function demoReading(analysis, face, mismatch) {
+  const f = face ? `표정 ${face.dominant}${face.smile > 0.3 && face.duchenne !== null && face.duchenne < 0.45 ? "(입만 웃음)" : ""}` : "표정 없음";
+  const hidden = mismatch?.type === "masked_smile" ? `웃음 뒤의 ${analysis.emotion}` : mismatch?.type === "fake_fine" ? "숨긴 피로" : analysis.emotion;
+  return `${f} · 말 ${analysis.emotion} → 실제로는 '${hidden}'에 가까워 보여요`;
 }
 
 /* ------------------------------------------------------------------ *
@@ -827,9 +940,15 @@ async function onSend(e) {
   const typing = addMsg("bot typing", "표정과 말을 함께 읽는 중…");
 
   try {
-    let analysis, reply, ai = null;
+    let analysis, reply, reading, ai = null;
+    // 사전 기반 1차 분석으로 불일치를 먼저 짐작해 Gemini에 알려 준다 (최종 판정은 Gemini 분석 후 다시)
+    const lex = lexiconScore(text);
+    const pre = detectMismatch(face, lex);
     if (state.apiKey) {
-      const userTurn = `${describeFace(face)}\n[사용자 말] ${text}`;
+      const hint = pre
+        ? `${pre.title} 의심 (${pre.desc}) → ${pre.tone} 톤 권장. 말에서 잡힌 감정 단어: ${lex.hits.map((h) => h.word).join(", ")}`
+        : lex.hits.length ? `뚜렷한 불일치 없음. 말에서 잡힌 감정 단어: ${lex.hits.map((h) => h.word).join(", ")} (참고용)` : "";
+      const userTurn = `${describeFace(face, hint)}\n[사용자 말] ${text}`;
       state.history.push({ role: "user", parts: [{ text: userTurn }] });
       const raw = await callGemini(state.history.slice(-16), SYSTEM_PROMPT);
       ai = parseJSON(raw);
@@ -841,13 +960,18 @@ async function onSend(e) {
         emotion: ai.text_emotion || "",
       };
       reply = ai.reply;
+      reading = ai.reading || "";
+      if (ai.hidden_emotion && ai.hidden_emotion !== ai.text_emotion) reading += ` (숨은 감정: ${ai.hidden_emotion})`;
     } else {
-      analysis = lexiconScore(text);
+      analysis = lex;
     }
 
     const mismatch = detectMismatch(face, analysis);
     const fused = fuse(face, analysis, mismatch);
-    if (!state.apiKey) reply = demoReply(text, mismatch, fused);
+    if (!state.apiKey) {
+      reply = demoReply(text, analysis, face, mismatch);
+      reading = demoReading(analysis, face, mismatch);
+    }
 
     // 화면 갱신
     state.lastText = { v: analysis.v, a: analysis.a };
@@ -863,7 +987,9 @@ async function onSend(e) {
       `<div class="meta">${faceTag}<span class="tag">말: ${escapeHTML(analysis.emotion)} (${analysis.v.toFixed(2)})</span>${
         mismatch ? `<span class="tag mis">${mismatch.title}</span>` : ""}</div>`);
     typing.remove();
-    addMsg("bot", reply, state.apiKey ? "" : `<span class="tag">데모 응답</span>`);
+    addMsg("bot", reply,
+      (reading ? `<span class="tag read">🪞 ${escapeHTML(reading)}</span>` : "") +
+      (state.apiKey ? "" : `<span class="tag">데모 모드 (Gemini 키 없음)</span>`));
     state.messages.push({ role: "user", text, face, analysis, mismatch }, { role: "bot", text: reply });
     logEvent("chat", text, { textV: analysis.v, textA: analysis.a, textEmotion: analysis.emotion, mismatch: mismatch?.title || "일치", tone: state.tone });
     if (!state.apiKey) state.history.push({ role: "user", parts: [{ text }] }, { role: "model", parts: [{ text: reply }] });
@@ -932,6 +1058,8 @@ function applySettings() {
   badge.className = "badge " + (state.apiKey ? "live" : "demo");
   state.history = [];
   if (state.apiKey) $("settings").open = false;
+  $("demoNote").classList.toggle("hidden", !!state.apiKey);
+  if (state.apiKey) addMsg("bot", `Gemini(${state.model})와 연결됐어요. 이제 표정과 말을 함께 보고 직접 답할게요.`);
 }
 
 try {
